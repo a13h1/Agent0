@@ -1,0 +1,22 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Secrets & local runtime state
+.env
+.env.local
+*.db
+*.db-wal
+*.db-shm
+auth.token
+
+# OS / Editors
+.DS_Store
+.vscode/
+.idea/
