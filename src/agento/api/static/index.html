@@ -1,0 +1,581 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgentO — Glass-Box Personal Agent</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #121826;
+      --panel-2: #192235;
+      --border: #26324a;
+      --text: #e6edf7;
+      --muted: #8fa1be;
+      --accent: #4f8cff;
+      --green: #22c55e;
+      --amber: #f59e0b;
+      --red: #ef4444;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 24px;
+      border-bottom: 1px solid var(--border);
+      background: var(--panel);
+    }
+    .brand { font-weight: 700; font-size: 18px; letter-spacing: 0.3px; }
+    .brand span { color: var(--accent); }
+    .status-strip { display: flex; gap: 12px; align-items: center; font-size: 13px; color: var(--muted); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      border: 1px solid var(--border); background: var(--panel-2);
+    }
+    .pill.local { color: var(--green); border-color: rgba(34,197,94,0.4); }
+    .pill.cloud { color: var(--accent); border-color: rgba(79,140,255,0.4); }
+    .pill.warn { color: var(--amber); border-color: rgba(245,158,11,0.4); }
+    .pill.err { color: var(--red); border-color: rgba(239,68,68,0.4); }
+
+    nav {
+      display: flex; gap: 4px; padding: 10px 24px; border-bottom: 1px solid var(--border);
+      background: #0e1420;
+    }
+    nav button {
+      background: transparent; color: var(--muted); border: 1px solid transparent;
+      padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px;
+    }
+    nav button.active {
+      background: var(--panel-2); color: var(--text); border-color: var(--border);
+    }
+    main { max-width: 1180px; margin: 20px auto; padding: 0 20px 60px; }
+    .tab { display: none; }
+    .tab.active { display: block; }
+
+    .grid-2 { display: grid; grid-template-columns: 320px 1fr; gap: 18px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 20px; }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 10px; padding: 16px;
+    }
+    .metric-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .metric-value { font-size: 26px; font-weight: 700; margin-top: 6px; font-family: var(--mono); }
+
+    textarea, input, select {
+      width: 100%; background: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 10px;
+      font-family: inherit; font-size: 14px;
+    }
+    button.primary {
+      background: var(--accent); color: #fff; border: none; border-radius: 8px;
+      padding: 9px 16px; font-weight: 600; cursor: pointer;
+    }
+    button.danger { background: var(--red); color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+    button.success { background: var(--green); color: #041309; border: none; border-radius: 8px; padding: 8px 14px; font-weight: 700; cursor: pointer; }
+    button.secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
+
+    .row { display: flex; gap: 10px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+    .session-item {
+      padding: 10px; border-radius: 8px; border: 1px solid var(--border);
+      background: var(--panel-2); margin-bottom: 8px; cursor: pointer;
+    }
+    .session-item.selected { border-color: var(--accent); }
+    .event-card {
+      background: var(--panel-2); border: 1px solid var(--border);
+      border-radius: 8px; padding: 10px 12px; margin-bottom: 8px; font-size: 13px;
+    }
+    pre {
+      background: #070a10; border: 1px solid var(--border); border-radius: 6px;
+      padding: 10px; overflow-x: auto; font-family: var(--mono); font-size: 12px;
+      white-space: pre-wrap; word-break: break-word;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .auth-banner {
+      display: none;
+      background: rgba(245, 158, 11, 0.1);
+      border: 1px solid rgba(245, 158, 11, 0.5);
+      border-radius: 10px;
+      padding: 14px 16px;
+      margin-bottom: 18px;
+    }
+    .auth-banner.visible { display: block; }
+    .auth-banner h4 { margin: 0 0 6px; color: var(--amber); font-size: 14px; }
+    .auth-banner p { margin: 0 0 10px; font-size: 13px; color: var(--text); }
+    .auth-form { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    .auth-form input { flex: 1; min-width: 260px; font-family: var(--mono); }
+    .auth-error { color: var(--red); font-size: 12px; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">Agent<span>O</span> <span class="muted">Glass-Box Kernel v0.1</span></div>
+    <div class="status-strip" id="healthStrip">Loading status...</div>
+  </header>
+
+  <nav>
+    <button class="active" data-tab="run">Run &amp; Live Trace</button>
+    <button data-tab="approvals">Pending Approvals <span id="approvalBadge" class="pill warn" style="margin-left:6px">0</span></button>
+    <button data-tab="egress">Cloud Egress Ledger</button>
+    <button data-tab="metrics">Cost &amp; Reliability</button>
+  </nav>
+
+  <main>
+    <div id="authBanner" class="auth-banner" role="alert">
+      <h4>Authentication Required (401 Unauthorized)</h4>
+      <p>
+        This browser session does not have a valid local auth cookie. Open the tokenized
+        <code>Open Dashboard</code> URL printed by <code>uv run agento</code>, or paste the token from
+        <code>~/.agento/auth.token</code> below. (Note: <code>127.0.0.1</code> and <code>localhost</code> do not share cookies.)
+      </p>
+      <form id="authForm" class="auth-form">
+        <input id="authTokenInput" type="password" placeholder="Paste token from ~/.agento/auth.token" autocomplete="off" required />
+        <button type="submit" class="primary">Unlock Dashboard</button>
+      </form>
+      <div id="authError" class="auth-error"></div>
+    </div>
+
+    <!-- Tab 1: Run & Live Trace -->
+    <section id="tab-run" class="tab active">
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin-top:0">Sessions</h3>
+          <input id="newSessionTitle" placeholder="Session title (e.g. Workspace Triage)" />
+          <div class="row">
+            <label style="display:flex;align-items:center;gap:6px;font-size:13px">
+              <input type="checkbox" id="privateMode" style="width:auto" />
+              Start Private (<code>LOCAL_ONLY</code>)
+            </label>
+            <button class="primary" id="createSessionBtn">New Session</button>
+          </div>
+          <div id="sessionList" style="margin-top:14px"></div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <h3 style="margin:0">Prompt &amp; Live Flight Recorder</h3>
+            <span id="activeSessionBadge" class="pill">No session selected</span>
+          </div>
+          <textarea id="promptInput" rows="3" placeholder="Ask AgentO to list/read/draft files in ~/AgentOWorkspace or fetch a public URL..." style="margin-top:12px"></textarea>
+          <div class="row">
+            <label style="font-size:12px;color:var(--muted)">
+              Budget ($):
+              <input id="budgetUsd" type="number" step="0.01" value="0.05" style="width:90px;display:inline-block" />
+            </label>
+            <button class="primary" id="runBtn">Run Agent</button>
+            <button class="secondary" id="refreshRunBtn">Refresh</button>
+          </div>
+
+          <div id="finalResponseBox" style="margin-top:14px;display:none">
+            <div class="metric-label">Final Response</div>
+            <pre id="finalResponseText"></pre>
+          </div>
+
+          <h4 style="margin-top:18px;margin-bottom:8px">Audit Trail (Append-Only Hash Chain)</h4>
+          <div id="traceEvents" class="muted">Select or create a session and start a run.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tab 2: Pending Approvals -->
+    <section id="tab-approvals" class="tab">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <h3 style="margin:0">L2 High-Impact Approval Gate</h3>
+          <button class="secondary" id="refreshApprovalsBtn">Refresh</button>
+        </div>
+        <p class="muted">Every L2 tool call pauses durably in SQLite and is bound by a SHA-256 hash of its exact arguments.</p>
+        <div id="approvalsList"></div>
+      </div>
+    </section>
+
+    <!-- Tab 3: Cloud Egress Ledger -->
+    <section id="tab-egress" class="tab">
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <h3 style="margin:0">Cloud Egress Ledger</h3>
+          <button class="secondary" id="refreshEgressBtn">Refresh</button>
+        </div>
+        <p class="muted">Every single payload that ever left <code>127.0.0.1</code> is logged here before transmission.</p>
+        <table>
+          <thead>
+            <tr><th>Sent (UTC)</th><th>Destination</th><th>Model</th><th>Bytes</th><th>HTTP</th><th>Cost</th><th>Payload</th></tr>
+          </thead>
+          <tbody id="egressTableBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Tab 4: Cost & Reliability Metrics -->
+    <section id="tab-metrics" class="tab">
+      <div class="cards" id="metricsCards"></div>
+      <div class="grid-2">
+        <div class="card">
+          <h4 style="margin-top:0">Escalations by Reason</h4>
+          <pre id="escalationsPre">{}</pre>
+        </div>
+        <div class="card">
+          <h4 style="margin-top:0">Verifier Outcomes</h4>
+          <pre id="verifiersPre">{}</pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    let currentSession = null;
+    let currentRunId = null;
+    let activeEventSource = null;
+
+    function fmtUsd(microusd) {
+      return "$" + (Number(microusd || 0) / 1_000_000).toFixed(6);
+    }
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+    }
+
+    function showAuthBanner(message = "") {
+      const banner = document.getElementById("authBanner");
+      banner.classList.add("visible");
+      if (message) {
+        document.getElementById("authError").textContent = message;
+      }
+    }
+
+    function hideAuthBanner() {
+      document.getElementById("authBanner").classList.remove("visible");
+      document.getElementById("authError").textContent = "";
+    }
+
+    async function api(path, opts = {}) {
+      const resp = await fetch(path, {
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+        ...opts,
+      });
+      if (resp.status === 401) {
+        showAuthBanner();
+      }
+      if (!resp.ok) {
+        const text = await resp.text();
+        const err = new Error(`${resp.status}: ${text}`);
+        err.status = resp.status;
+        throw err;
+      }
+      if (path.startsWith("/api/")) {
+        hideAuthBanner();
+      }
+      return resp.json();
+    }
+
+    function handleUiError(err) {
+      if (err && err.status === 401) {
+        showAuthBanner();
+        document.getElementById("authTokenInput").focus();
+        return;
+      }
+      alert("Request failed: " + (err ? err.message : String(err)));
+    }
+
+    // Tab switching
+    document.querySelectorAll("nav button").forEach(btn => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll("nav button").forEach(b => b.classList.remove("active"));
+        document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+        if (btn.dataset.tab === "approvals") loadApprovals().catch(handleUiError);
+        if (btn.dataset.tab === "egress") loadEgress().catch(handleUiError);
+        if (btn.dataset.tab === "metrics") loadMetrics().catch(handleUiError);
+      });
+    });
+
+    async function loadHealth() {
+      try {
+        const h = await api("/health");
+        const localPill = h.local_llm_reachable
+          ? `<span class="pill local">Tier 0 Local: OK (${escapeHtml(h.tier0_fast_model)})</span>`
+          : `<span class="pill err">Tier 0 Local: Unreachable</span>`;
+        const cloudPill = h.gemini_configured
+          ? `<span class="pill cloud">Tier 1 Gemini: ${escapeHtml(h.tier1_model)}</span>`
+          : `<span class="pill">Tier 1 Cloud: Disabled</span>`;
+        const chainPill = h.audit_chain_valid
+          ? `<span class="pill local">Audit Chain: Verified</span>`
+          : `<span class="pill err">Audit Chain: TAMPERED</span>`;
+        document.getElementById("healthStrip").innerHTML =
+          `${localPill} ${cloudPill} ${chainPill} <span>Today: ${fmtUsd(h.daily_spent_microusd)} / ${fmtUsd(h.daily_budget_microusd)}</span>`;
+      } catch (e) {
+        document.getElementById("healthStrip").textContent = "Health error: " + e.message;
+      }
+    }
+
+    async function loadSessions() {
+      const sessions = await api("/api/sessions");
+      const list = document.getElementById("sessionList");
+      list.innerHTML = "";
+      sessions.forEach(s => {
+        const div = document.createElement("div");
+        div.className = "session-item" + (currentSession && currentSession.id === s.id ? " selected" : "");
+        const pillClass = s.taint_level === "LOCAL_ONLY" ? "local" : "cloud";
+        div.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong>${escapeHtml(s.title)}</strong>
+            <span class="pill ${pillClass}">${escapeHtml(s.taint_level)}</span>
+          </div>
+          <div class="muted">${escapeHtml(s.id)}</div>
+        `;
+        div.onclick = () => selectSession(s);
+        list.appendChild(div);
+      });
+      if (!currentSession && sessions.length > 0) selectSession(sessions[0]);
+    }
+
+    async function selectSession(s) {
+      currentSession = s;
+      const badge = document.getElementById("activeSessionBadge");
+      badge.textContent = `${s.title} (${s.taint_level})`;
+      badge.className = "pill " + (s.taint_level === "LOCAL_ONLY" ? "local" : "cloud");
+      await loadSessionsListHighlight();
+      const runs = await api(`/api/runs?session_id=${encodeURIComponent(s.id)}&limit=1`);
+      if (runs.length > 0) {
+        currentRunId = runs[0].id;
+        await loadRunDetail(currentRunId);
+      } else {
+        document.getElementById("traceEvents").innerHTML = `<div class="muted">No runs in this session yet.</div>`;
+        document.getElementById("finalResponseBox").style.display = "none";
+      }
+    }
+
+    async function loadSessionsListHighlight() {
+      document.querySelectorAll(".session-item").forEach(el => {
+        el.classList.toggle("selected", currentSession && el.textContent.includes(currentSession.id));
+      });
+    }
+
+    function renderEventCard(ev) {
+      return `
+        <div class="event-card">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <strong>#${ev.seq} · Step ${ev.step_num} · ${escapeHtml(ev.event_type)}</strong>
+            <span class="muted">${escapeHtml(ev.created_at)}</span>
+          </div>
+          <pre style="margin-top:6px;margin-bottom:0">${escapeHtml(JSON.stringify(ev.payload, null, 2))}</pre>
+        </div>
+      `;
+    }
+
+    async function loadRunDetail(runId) {
+      const detail = await api(`/api/runs/${encodeURIComponent(runId)}`);
+      currentSession = detail.session;
+      const badge = document.getElementById("activeSessionBadge");
+      badge.textContent = `${detail.session.title} (${detail.session.taint_level}) · ${detail.run.status} · ${fmtUsd(detail.run.spent_microusd)}`;
+      badge.className = "pill " + (detail.session.taint_level === "LOCAL_ONLY" ? "local" : "cloud");
+
+      const traceEl = document.getElementById("traceEvents");
+      traceEl.innerHTML = detail.audit_events.map(renderEventCard).join("") || `<div class="muted">No events yet.</div>`;
+
+      const finalBox = document.getElementById("finalResponseBox");
+      if (detail.run.final_response || detail.run.error_message) {
+        finalBox.style.display = "block";
+        document.getElementById("finalResponseText").textContent =
+          detail.run.final_response || `ERROR (${detail.run.status}): ${detail.run.error_message}`;
+      } else {
+        finalBox.style.display = "none";
+      }
+      await loadApprovals();
+      await loadHealth();
+    }
+
+    function streamRun(runId) {
+      if (activeEventSource) activeEventSource.close();
+      const traceEl = document.getElementById("traceEvents");
+      traceEl.innerHTML = "";
+      activeEventSource = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events`);
+      activeEventSource.addEventListener("audit", e => {
+        const ev = JSON.parse(e.data);
+        traceEl.insertAdjacentHTML("beforeend", renderEventCard(ev));
+      });
+      activeEventSource.addEventListener("done", async () => {
+        activeEventSource.close();
+        activeEventSource = null;
+        await loadRunDetail(runId);
+      });
+      activeEventSource.onerror = () => {
+        if (activeEventSource) { activeEventSource.close(); activeEventSource = null; }
+        loadRunDetail(runId);
+      };
+    }
+
+    async function loadApprovals() {
+      const items = await api("/api/approvals?status=PENDING");
+      document.getElementById("approvalBadge").textContent = String(items.length);
+      const box = document.getElementById("approvalsList");
+      if (items.length === 0) {
+        box.innerHTML = `<p class="muted">No pending L2 approvals.</p>`;
+        return;
+      }
+      box.innerHTML = items.map(a => `
+        <div class="event-card">
+          <div style="display:flex;justify-content:space-between">
+            <strong>${escapeHtml(a.tool_name)} <span class="pill warn">${escapeHtml(a.risk_tier)}</span></strong>
+            <span class="muted">Run: ${escapeHtml(a.run_id)}</span>
+          </div>
+          <div class="muted" style="margin:6px 0">SHA-256: <code>${escapeHtml(a.args_sha256)}</code></div>
+          <pre>${escapeHtml(a.diff_preview)}</pre>
+          <div class="row">
+            <button class="success" onclick="decideApproval('${a.id}', 'APPROVED')">Approve &amp; Execute</button>
+            <button class="danger" onclick="decideApproval('${a.id}', 'REJECTED')">Reject</button>
+          </div>
+        </div>
+      `).join("");
+    }
+
+    window.decideApproval = async function(id, decision) {
+      try {
+        const res = await api(`/api/approvals/${encodeURIComponent(id)}/decide`, {
+          method: "POST",
+          body: JSON.stringify({ decision }),
+        });
+        currentRunId = res.run.id;
+        await loadApprovals();
+        await loadRunDetail(currentRunId);
+      } catch (e) {
+        alert("Approval error: " + e.message);
+      }
+    };
+
+    async function loadEgress() {
+      const rows = await api("/api/egress?limit=50");
+      const tbody = document.getElementById("egressTableBody");
+      if (rows.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="muted">0 outbound cloud calls recorded. All activity has stayed strictly on localhost.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = rows.map(r => `
+        <tr>
+          <td class="muted">${escapeHtml(r.sent_at)}</td>
+          <td><code>${escapeHtml(r.destination_host)}</code></td>
+          <td><code>${escapeHtml(r.model_id)}</code></td>
+          <td>${r.request_bytes}</td>
+          <td>${r.http_status ?? "pending"}</td>
+          <td>${fmtUsd(r.cost_microusd)}</td>
+          <td><details><summary>Inspect JSON</summary><pre>${escapeHtml(r.request_payload_json)}</pre></details></td>
+        </tr>
+      `).join("");
+    }
+
+    async function loadMetrics() {
+      const m = await api("/api/metrics/summary");
+      document.getElementById("metricsCards").innerHTML = `
+        <div class="card"><div class="metric-label">Local Inference Ratio</div><div class="metric-value">${(m.local_call_ratio * 100).toFixed(1)}%</div><div class="muted">${m.local_model_calls} local / ${m.cloud_model_calls} cloud</div></div>
+        <div class="card"><div class="metric-label">Today's Spend</div><div class="metric-value">${fmtUsd(m.today_cost_microusd)}</div><div class="muted">Cap: ${fmtUsd(m.daily_budget_microusd)}</div></div>
+        <div class="card"><div class="metric-label">Total Cloud Egress</div><div class="metric-value">${m.total_egress_calls}</div><div class="muted">Total spend: ${fmtUsd(m.total_cost_microusd)}</div></div>
+        <div class="card"><div class="metric-label">Runs Completed</div><div class="metric-value">${m.completed_runs} / ${m.total_runs}</div><div class="muted">${m.waiting_approvals} waiting approval</div></div>
+      `;
+      document.getElementById("escalationsPre").textContent = JSON.stringify(m.escalations_by_reason, null, 2);
+      document.getElementById("verifiersPre").textContent = JSON.stringify(m.verifier_counts, null, 2);
+    }
+
+    document.getElementById("authForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const input = document.getElementById("authTokenInput");
+      const errEl = document.getElementById("authError");
+      const token = input.value.trim();
+      if (!token) return;
+      errEl.textContent = "";
+      try {
+        const resp = await fetch("/auth/login", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token }),
+        });
+        if (!resp.ok) {
+          errEl.textContent = "Invalid auth token. Check ~/.agento/auth.token or the startup URL.";
+          return;
+        }
+        input.value = "";
+        hideAuthBanner();
+        await bootstrapDashboard();
+      } catch (err) {
+        errEl.textContent = "Authentication error: " + err.message;
+      }
+    });
+
+    document.getElementById("createSessionBtn").onclick = async () => {
+      try {
+        const title = document.getElementById("newSessionTitle").value.trim() || "Untitled Session";
+        const taint_level = document.getElementById("privateMode").checked ? "LOCAL_ONLY" : "CLOUD_OK";
+        const sess = await api("/api/sessions", {
+          method: "POST",
+          body: JSON.stringify({ title, taint_level }),
+        });
+        document.getElementById("newSessionTitle").value = "";
+        await loadSessions();
+        await selectSession(sess);
+      } catch (e) {
+        handleUiError(e);
+      }
+    };
+
+    document.getElementById("runBtn").onclick = async () => {
+      try {
+        if (!currentSession) {
+          currentSession = await api("/api/sessions", {
+            method: "POST",
+            body: JSON.stringify({ title: "Default Session", taint_level: "CLOUD_OK" }),
+          });
+          await loadSessions();
+        }
+        const prompt = document.getElementById("promptInput").value.trim();
+        if (!prompt) return;
+        const budgetMicro = Math.round(Number(document.getElementById("budgetUsd").value || "0.05") * 1_000_000);
+        const run = await api(`/api/sessions/${encodeURIComponent(currentSession.id)}/runs`, {
+          method: "POST",
+          body: JSON.stringify({ prompt, budget_microusd: budgetMicro, wait: false }),
+        });
+        currentRunId = run.id;
+        document.getElementById("promptInput").value = "";
+        streamRun(run.id);
+      } catch (e) {
+        handleUiError(e);
+      }
+    };
+
+    document.getElementById("refreshRunBtn").onclick = () => currentRunId && loadRunDetail(currentRunId).catch(handleUiError);
+    document.getElementById("refreshApprovalsBtn").onclick = () => loadApprovals().catch(handleUiError);
+    document.getElementById("refreshEgressBtn").onclick = () => loadEgress().catch(handleUiError);
+
+    async function bootstrapDashboard() {
+      await loadHealth();
+      try {
+        await loadSessions();
+        await loadApprovals();
+        const activeTab = document.querySelector("nav button.active")?.dataset.tab;
+        if (activeTab === "egress") await loadEgress();
+        if (activeTab === "metrics") await loadMetrics();
+      } catch (e) {
+        if (e && e.status === 401) {
+          showAuthBanner();
+        } else {
+          console.error("Dashboard load error:", e);
+        }
+      }
+    }
+
+    bootstrapDashboard();
+  </script>
+</body>
+</html>
