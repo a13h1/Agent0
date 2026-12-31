@@ -6,9 +6,16 @@ import pytest
 
 from agento.api.app import AppContainer
 from agento.config import Settings
-from agento.domain.errors import ApprovalIntegrityError
-from agento.domain.models import ApprovalStatus, ModelResponse, RunStatus, ToolCallRequest
-from tests.conftest import FakeLocalProvider
+from agento.domain.errors import ApprovalIntegrityError, CloudConsentError, TaintViolationError
+from agento.domain.models import (
+    ApprovalStatus,
+    ChatMessage,
+    ModelResponse,
+    RunStatus,
+    ToolCallRequest,
+)
+from agento.domain.security import Sensitivity
+from tests.conftest import FakeCloudProvider, FakeLocalProvider
 
 
 async def test_l2_approval_pauses_survives_restart_and_executes_on_approve(
@@ -177,5 +184,101 @@ async def test_l2_rejection_feeds_back_without_deleting(tmp_settings: Settings) 
         assert approval.status == ApprovalStatus.REJECTED
         assert resumed.status == RunStatus.COMPLETED
         assert target.exists()
+    finally:
+        await container.stop()
+
+
+async def test_l2_tool_approvals_strictly_separate_from_cloud_consents(
+    tmp_settings: Settings,
+) -> None:
+    """T049: L2_HIGH_IMPACT tool approvals and cloud_consents are completely separate systems."""
+    target = tmp_settings.resolved_workspace_dir / "separate.txt"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("keep separate", encoding="utf-8")
+
+    local = FakeLocalProvider(
+        [
+            ModelResponse(
+                provider="local",
+                model_id="t0",
+                is_local=True,
+                tool_calls=[
+                    ToolCallRequest(
+                        id="tc_sep",
+                        name="workspace_delete",
+                        arguments={"path": "separate.txt", "reason": "cleanup"},
+                    )
+                ],
+            ),
+            ModelResponse(
+                provider="local",
+                model_id="t0",
+                is_local=True,
+                content="Done after L2 approval.",
+            ),
+        ]
+    )
+    cloud = FakeCloudProvider()
+    container = AppContainer(settings=tmp_settings, local_provider=local, cloud_provider=cloud)
+    await container.start()
+    try:
+        assert container.cloud_gate is not None
+        session = await container.repo.create_session(
+            title="Separation Test", taint_level=Sensitivity.LOCAL_ONLY
+        )
+        run = await container.orchestrator.create_and_start_run(
+            session_id=session.id, user_prompt="Delete separate.txt", background=False
+        )
+        assert run.status == RunStatus.WAITING_APPROVAL
+        pending_l2 = await container.repo.list_approvals(status=ApprovalStatus.PENDING)
+        assert len(pending_l2) == 1
+        l2_id = pending_l2[0].id
+
+        # 1. Passing an L2 approval_id into CloudEgressGate.complete_with_consent MUST fail
+        with pytest.raises(CloudConsentError, match="not found"):
+            await container.cloud_gate.complete_with_consent(
+                consent_id=l2_id,
+                decision="APPROVE",
+                expected_payload_sha256="a" * 64,
+                expected_provider="gemini",
+                expected_model_id="gemini-2.5-flash-lite",
+                expected_quoted_max_microusd=100,
+            )
+        assert len(cloud.sent_bodies) == 0
+
+        # 2. Approving a cloud_consent MUST NOT execute the pending L2 tool approval
+        consent = await container.cloud_gate.prepare_cloud_consent(
+            session_id=session.id,
+            run_id=run.id,
+            proposal_id=None,
+            messages=[ChatMessage(role="user", content="Ambiguous schedule")],
+            model_id="gemini-2.5-flash-lite",
+        )
+        await container.cloud_gate.complete_with_consent(
+            consent_id=consent.id,
+            decision="APPROVE",
+            expected_payload_sha256=consent.payload_sha256,
+            expected_provider=consent.provider,
+            expected_model_id=consent.model_id,
+            expected_quoted_max_microusd=consent.quoted_max_microusd,
+        )
+        assert target.exists()  # L2 delete STILL NOT executed!
+        still_pending = await container.repo.list_approvals(status=ApprovalStatus.PENDING)
+        assert len(still_pending) == 1 and still_pending[0].id == l2_id
+
+        # 3. Approving the L2 tool approval executes the file delete but NEVER clears LOCAL_ONLY
+        await container.orchestrator.decide_approval(
+            approval_id=l2_id, decision=ApprovalStatus.APPROVED
+        )
+        assert not target.exists()
+        with pytest.raises(TaintViolationError):
+            await container.cloud_gate.complete_checked(
+                session_id=session.id,
+                run_id=run.id,
+                step_num=3,
+                model_id=tmp_settings.tier1_model,
+                messages=[ChatMessage(role="user", content="ordinary call")],
+                tools=[],
+            )
     finally:
         await container.stop()

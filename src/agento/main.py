@@ -9,6 +9,8 @@ import uvicorn
 from agento.api.app import create_app
 from agento.api.auth import load_or_create_auth_token
 from agento.config import Settings
+from agento.domain.errors import ProcessLockError
+from agento.storage.lock import DataDirectoryLock
 
 
 def run() -> None:
@@ -24,8 +26,15 @@ def run() -> None:
         )
         raise SystemExit(2)
 
+    process_lock = DataDirectoryLock(settings.resolved_data_dir)
+    try:
+        process_lock.acquire()
+    except ProcessLockError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(2) from exc
+
     token = load_or_create_auth_token(settings.auth_token_path)
-    app = create_app(settings=settings, auth_token=token)
+    app = create_app(settings=settings, auth_token=token, process_lock=process_lock)
 
     print("──────────────────────────────────────────────────────────────")
     print(" AgentO Glass-Box Personal Agent (Milestone 1)")
@@ -41,7 +50,10 @@ def run() -> None:
     print(f" Open Dashboard : http://{settings.host}:{settings.port}/?token={token}")
     print("──────────────────────────────────────────────────────────────")
 
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
+    try:
+        uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
+    finally:
+        process_lock.release()
 
 
 if __name__ == "__main__":
