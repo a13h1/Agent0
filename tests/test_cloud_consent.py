@@ -11,6 +11,7 @@ import pytest
 
 from agento.api.app import AppContainer, create_app
 from agento.config import Settings
+from agento.coordinator.availability import default_unconfigured_availability_profile
 from agento.domain.errors import (
     BudgetExceededError,
     CloudConsentError,
@@ -714,6 +715,10 @@ async def test_http_cloud_preview_and_decide_status_codes(
             attempt_count=1,
             created_at=now_iso,
             updated_at=now_iso,
+        )
+        profile = default_unconfigured_availability_profile(timezone="America/Los_Angeles")
+        await container.repo.save_availability_profile(
+            profile.model_copy(update={"configured": True})
         )
         prop = await container.repo.save_proposal_and_finish_work_atomic(
             work_item=work_item,

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from agento.config import Settings
-from agento.coordinator.availability import compute_available_slots
+from agento.coordinator.availability import compute_available_slots, soft_conflicts_on_slot_day
 from agento.coordinator.cascade import LocalMeetingCascade
 from agento.coordinator.requested_time import shortlist_slots
 from agento.domain.errors import (
@@ -446,9 +446,10 @@ class MeetingCoordinator:
             if shortlist.match == "no_open_match":
                 # Stated by AgentO, never left to the model's rationale
                 why = f"No open slot was found at the requested time; this is an alternative. {why}"
-            if avail.soft_conflicts:
-                callout = "; ".join(avail.soft_conflicts[:2])
-                why = f"{why} Avoids {len(avail.soft_conflicts)} soft conflict(s): {callout}."
+            nearby = soft_conflicts_on_slot_day(avail.soft_conflicts, chosen)
+            if nearby:
+                callout = "; ".join(c.label for c in nearby[:2])
+                why = f"{why} Avoids {len(nearby)} soft conflict(s) that day: {callout}."
             prop = await self._repo.save_proposal_and_finish_work_atomic(
                 work_item=item,
                 run_id=run_id,

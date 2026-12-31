@@ -545,7 +545,7 @@ async def test_concurrent_complete_checked_respects_atomic_daily_budget(repo: Re
     gate = CloudEgressGate(
         provider=cloud,
         repo=repo,
-        daily_budget_microusd=600,
+        daily_budget_microusd=4000,
         settings=Settings(gemini_api_key="test-key"),
     )
     results = await asyncio.gather(

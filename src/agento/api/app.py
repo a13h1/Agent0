@@ -70,6 +70,7 @@ class AppContainer:
         self.secret_store: SecretStore = secret_store or MacOSKeychainSecretStore()
         self.mcp_manager = McpClientManager()
         self._mcp_client_lock = asyncio.Lock()
+        self.source_connect_lock = asyncio.Lock()
         self._initial_sync_hook = initial_sync_hook
 
         self.registry = ToolRegistry()

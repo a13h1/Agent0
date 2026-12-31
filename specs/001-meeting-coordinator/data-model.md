@@ -199,7 +199,7 @@ Source-linked scheduling suggestion displayed in Run & Live Trace (D7, D27, C4).
 | `source_item_id` | `TEXT NOT NULL` | Triggering email/event ID |
 | `source_item_version` | `TEXT NOT NULL` | Version used; rejected on commit/read if newer version exists |
 | `status` | `TEXT NOT NULL CHECK (status IN ('ACTIVE', 'STALE', 'INCOMPLETE', 'NEEDS_CLOUD_CONSENT'))` | Freshness/readiness state |
-| `stale_reason` | `TEXT` | E.g., `calendar_changed`, `superseded_version`, `source_stale`, `rules_updated` |
+| `stale_reason` | `TEXT` | E.g., `calendar_changed`, `superseded_version`, `source_stale`, `rules_updated`, `suggested_time_passed` |
 | `suggested_start_utc` | `TEXT` | Nullable when `INCOMPLETE` or `NEEDS_CLOUD_CONSENT` |
 | `suggested_end_utc` | `TEXT` | Nullable |
 | `why_it_fits` | `TEXT NOT NULL DEFAULT ''` | Deterministic + local conflict/fit explanation |

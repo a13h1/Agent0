@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
 from collections.abc import AsyncGenerator, Callable, Generator
@@ -174,3 +175,55 @@ async def test_keychain_rejects_unsafe_input_and_reports_failed_writes(tmp_path:
         with pytest.raises(SecretStoreError) as err:
             await store.set_secret("agento.mcp", account, secret)
         assert secret not in str(err.value)
+
+
+async def test_duplicate_connect_keeps_the_first_requests_secret(
+    client: httpx.AsyncClient,
+    secret_store: InMemorySecretStore,
+    fake_mcp_launcher: Callable[[dict[str, Any]], tuple[Path, list[str]]],
+) -> None:
+    _, cmd = fake_mcp_launcher({})
+    responses = await asyncio.gather(
+        *[
+            client.post(SOURCES, json=_payload(cmd, disclosure_accepted=True, secret_token=token))
+            for token in ("first", "second")
+        ]
+    )
+    assert [r.status_code for r in responses] == [201, 409]
+    assert await secret_store.get_secret("agento.mcp", "src_cal") == "first"
+
+
+async def test_changed_tool_can_be_reviewed_and_repinned(
+    client: httpx.AsyncClient,
+    fake_mcp_launcher: Callable[[dict[str, Any]], tuple[Path, list[str]]],
+) -> None:
+    scenario_path, cmd = fake_mcp_launcher({})
+    assert (
+        await client.post(SOURCES, json=_payload(cmd, disclosure_accepted=True))
+    ).status_code == 201
+    review_url = f"{SOURCES}/src_cal/review-tools"
+    assert (await client.post(review_url)).status_code == 409
+
+    schema = {"type": "object", "properties": {"window_start_utc": {"type": "string"}}}
+    scenario_path.write_text(
+        json.dumps({"schema_override": {"calendar_list_events": schema}}), encoding="utf-8"
+    )
+    # Without a review, reconnecting keeps the old contract and stays disabled
+    unreviewed = await client.post(f"{SOURCES}/src_cal/reconnect", json={})
+    assert unreviewed.json()["status"] == "DISABLED_FOR_REVIEW"
+
+    (tool,) = (await client.post(review_url)).json()
+    assert (tool["name"], tool["changed"], tool["input_schema"]) == (
+        "calendar_list_events",
+        True,
+        schema,
+    )
+    wrong = await client.post(
+        f"{SOURCES}/src_cal/reconnect", json={"allowed_tools": {"calendar_delete_event": "x"}}
+    )
+    assert wrong.status_code == 422
+    accepted = await client.post(
+        f"{SOURCES}/src_cal/reconnect",
+        json={"allowed_tools": {tool["name"]: tool["schema_sha256"]}},
+    )
+    assert accepted.json()["status"] == "FRESH"

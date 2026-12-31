@@ -935,12 +935,12 @@
       }
     };
 
-    window.openReconnectSource = function(sourceId, status) {
+    window.openReconnectSource = async function(sourceId, status) {
       const box = document.getElementById(`reconnectBox-${sourceId}`);
       if (!box) return;
       box.style.display = "block";
       const reasonText = status === "DISABLED_FOR_REVIEW"
-        ? "This source was disabled because its advertised tool schema changed. Confirm updated tool hashes (optional JSON) and disclosure before reconnecting."
+        ? "This source was disabled because its advertised tool schema changed. Review the new tool contract below, then accept it to reconnect."
         : "Authentication failed for this source. Provide a refreshed secret token (stored in Keychain) and confirm disclosure to reconnect.";
       box.innerHTML = `
         <div class="coord-disclosure">
@@ -949,10 +949,8 @@
             <label>Updated Secret Token (optional, stored in Keychain)
               <input id="reconnectSecret-${escapeHtml(sourceId)}" type="password" placeholder="Paste refreshed secret token if needed" autocomplete="off" />
             </label>
-            <label>Updated Pinned Tool Hashes JSON (optional)
-              <input id="reconnectTools-${escapeHtml(sourceId)}" type="text" placeholder='{"calendar_list_events":"<sha256>"}' />
-            </label>
           </div>
+          <div id="reconnectTools-${escapeHtml(sourceId)}" role="status"></div>
           <div class="coord-controls">
             <button class="primary" id="confirmReconnectBtn-${escapeHtml(sourceId)}" type="button">Accept Disclosure &amp; Reconnect</button>
             <button class="secondary" type="button" onclick="document.getElementById('reconnectBox-${escapeHtml(sourceId)}').style.display='none'">Cancel</button>
@@ -961,6 +959,24 @@
         </div>
       `;
       const btn = document.getElementById(`confirmReconnectBtn-${sourceId}`);
+      let reviewedTools = null;
+      if (status === "DISABLED_FOR_REVIEW") {
+        // Accepting pins exactly the contract shown here, never whatever the server has later
+        const toolsEl = document.getElementById(`reconnectTools-${sourceId}`);
+        btn.disabled = true;
+        toolsEl.innerHTML = `<p class="muted">Reading the current tool contract...</p>`;
+        try {
+          const tools = await api(`/api/coordinator/sources/${encodeURIComponent(sourceId)}/review-tools`, { method: "POST" });
+          reviewedTools = Object.fromEntries(tools.map(t => [t.name, t.schema_sha256]));
+          toolsEl.innerHTML = tools.map(t => `
+            <p><strong>${escapeHtml(t.name)}</strong> <span class="pill ${t.changed ? "warn" : "local"}">${t.changed ? "Changed" : "Unchanged"}</span></p>
+            <pre>${escapeHtml(JSON.stringify(t.input_schema, null, 2))}</pre>
+          `).join("");
+          btn.disabled = false;
+        } catch (err) {
+          toolsEl.innerHTML = `<div class="coord-error" role="alert">Could not read the tool contract: ${escapeHtml(err.message)}</div>`;
+        }
+      }
       btn.onclick = async () => {
         btn.disabled = true;
         const errEl = document.getElementById(`reconnectErr-${sourceId}`);
@@ -969,8 +985,7 @@
           const payload = { disclosure_accepted: true };
           const secretVal = document.getElementById(`reconnectSecret-${sourceId}`).value.trim();
           if (secretVal) payload.secret_token = secretVal;
-          const toolsVal = document.getElementById(`reconnectTools-${sourceId}`).value.trim();
-          if (toolsVal) payload.allowed_tools = JSON.parse(toolsVal);
+          if (reviewedTools) payload.allowed_tools = reviewedTools;
           await api(`/api/coordinator/sources/${encodeURIComponent(sourceId)}/reconnect`, {
             method: "POST",
             body: JSON.stringify(payload),

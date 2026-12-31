@@ -96,6 +96,10 @@ def _new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:16]}"
 
 
+def _has_started(start_utc: str | None, now: datetime) -> bool:
+    return start_utc is not None and datetime.fromisoformat(start_utc) < now
+
+
 class Repository:
     """Data access layer for AgentO's SQLite flight recorder and state machine."""
 
@@ -684,11 +688,10 @@ class Repository:
             )
             run_spent_row = await run_spent_cur.fetchone()
             run_spent = int(run_spent_row["total"]) if run_spent_row else 0
-            if run_spent >= run_budget or (
-                run_spent > 0 and run_spent + reserved_microusd > run_budget
-            ):
+            if run_spent >= run_budget or run_spent + reserved_microusd > run_budget:
                 raise BudgetExceededError(
-                    f"Run {run_id} exhausted budget ({run_spent} / {run_budget} microusd)."
+                    f"Run {run_id} cannot reserve {reserved_microusd} microusd "
+                    f"({run_spent} / {run_budget} already used)."
                 )
 
             daily_cur = await conn.execute(
@@ -710,12 +713,13 @@ class Repository:
             )
             daily_row = await daily_cur.fetchone()
             daily_spent = int(daily_row["total"]) if daily_row else 0
-            if daily_spent >= daily_budget_microusd or (
-                daily_spent > 0 and daily_spent + reserved_microusd > daily_budget_microusd
+            if (
+                daily_spent >= daily_budget_microusd
+                or daily_spent + reserved_microusd > daily_budget_microusd
             ):
                 raise BudgetExceededError(
-                    f"Daily global budget exhausted "
-                    f"({daily_spent} / {daily_budget_microusd} microusd)."
+                    f"Daily global budget cannot reserve {reserved_microusd} microusd "
+                    f"({daily_spent} / {daily_budget_microusd} already used)."
                 )
 
             await conn.execute(
@@ -1679,13 +1683,18 @@ class Repository:
         reason: Literal["calendar_changed", "rules_updated"],
         proposal_id: str | None = None,
     ) -> int:
-        """Deterministically recheck ACTIVE proposals after calendar or rule changes.
+        """Deterministically recheck open proposals after calendar or rule changes.
 
-        A slot that is still open stays ACTIVE. Otherwise the proposal becomes STALE and its
-        email is queued again for a new suggestion. Returns the number of proposals checked.
+        Covers ACTIVE and NEEDS_CLOUD_CONSENT. Alternatives that no longer fit are dropped, and
+        an undecided cloud preview listing one is expired. If the suggested slot is gone (or, when
+        awaiting consent, every option is), the proposal becomes STALE and its email is queued
+        again for a new suggestion. Returns the number of proposals checked.
         """
         cur = await conn.execute(
-            "SELECT * FROM coordinator_proposals WHERE status = 'ACTIVE' AND (? IS NULL OR id = ?)",
+            """
+            SELECT * FROM coordinator_proposals
+            WHERE status IN ('ACTIVE', 'NEEDS_CLOUD_CONSENT') AND (? IS NULL OR id = ?)
+            """,
             (proposal_id, proposal_id),
         )
         proposals = [self._row_to_proposal(r) for r in await cur.fetchall()]
@@ -1698,29 +1707,44 @@ class Repository:
         events = await self.list_coordinator_events()
         snapshot_hash = compute_calendar_snapshot_hash(events)
 
+        def still_open(start_utc: str | None, end_utc: str | None) -> bool:
+            return is_slot_still_open(
+                profile=profile, events=events, start_utc=start_utc, end_utc=end_utc
+            )
+
         for prop in proposals:
             stale_reason: str = reason
             requeue = False
+            alternatives = [
+                a
+                for a in prop.alternatives
+                if not _has_started(a.start_utc, now_dt) and still_open(a.start_utc, a.end_utc)
+            ]
+            if prop.status == ProposalStatus.NEEDS_CLOUD_CONSENT:
+                usable = bool(alternatives)
+            else:
+                usable = still_open(prop.suggested_start_utc, prop.suggested_end_utc)
+
             if await self._is_superseded(prop):
                 stale_reason = "superseded_version"
-            elif (
-                prop.suggested_start_utc is not None
-                and datetime.fromisoformat(prop.suggested_start_utc) <= now_dt
-            ):
-                pass  # The suggested time already passed: nothing useful to recompute
-            elif is_slot_still_open(
-                profile=profile,
-                events=events,
-                start_utc=prop.suggested_start_utc,
-                end_utc=prop.suggested_end_utc,
-            ):
+            elif _has_started(prop.suggested_start_utc, now_dt):
+                stale_reason = "suggested_time_passed"  # Nothing useful to recompute
+            elif usable:
+                if len(alternatives) < len(prop.alternatives):
+                    await self._expire_undecided_consents(conn, prop.id)
                 await conn.execute(
                     """
                     UPDATE coordinator_proposals
-                    SET calendar_snapshot_hash = ?, availability_updated_at = ?
+                    SET calendar_snapshot_hash = ?, availability_updated_at = ?,
+                        alternatives_json = ?
                     WHERE id = ?
                     """,
-                    (snapshot_hash, profile.updated_at, prop.id),
+                    (
+                        snapshot_hash,
+                        profile.updated_at,
+                        json.dumps([a.model_dump() for a in alternatives]),
+                        prop.id,
+                    ),
                 )
                 continue
             else:
@@ -1733,9 +1757,23 @@ class Repository:
                 """,
                 (stale_reason, now, prop.id),
             )
+            await self._expire_undecided_consents(conn, prop.id)
             if requeue:
                 await self._requeue_work_item(conn, prop.work_item_id)
         return len(proposals)
+
+    async def _expire_undecided_consents(
+        self, conn: aiosqlite.Connection, proposal_id: str
+    ) -> None:
+        """Expire and scrub previews whose payload no longer matches the calendar."""
+        await conn.execute(
+            """
+            UPDATE cloud_consents
+            SET status = 'EXPIRED', prepared_body_json = NULL, scrubbed_at = ?
+            WHERE status = 'PREPARED' AND proposal_id = ?
+            """,
+            (self.now_iso(), proposal_id),
+        )
 
     async def _requeue_unblocked_proposals(
         self, conn: aiosqlite.Connection, *, inputs_changed: bool
@@ -2453,7 +2491,7 @@ class Repository:
             )
 
             # The calendar or rules may have changed while the local model was running
-            if effective_status == ProposalStatus.ACTIVE:
+            if effective_status in (ProposalStatus.ACTIVE, ProposalStatus.NEEDS_CLOUD_CONSENT):
                 profile = await self.get_availability_profile()
                 current_hash = compute_calendar_snapshot_hash(await self.list_coordinator_events())
                 if (
@@ -2525,9 +2563,36 @@ class Repository:
         rows = await cur.fetchall()
         proposals = [self._row_to_proposal(r) for r in rows]
 
+        now_dt = datetime.fromisoformat(now_iso)
         checked: list[MeetingProposalRecord] = []
         for prop in proposals:
-            if prop.status == ProposalStatus.ACTIVE:
+            prop = prop.model_copy(
+                update={
+                    "alternatives": [
+                        a for a in prop.alternatives if not _has_started(a.start_utc, now_dt)
+                    ]
+                }
+            )
+            if prop.status == ProposalStatus.ACTIVE and _has_started(
+                prop.suggested_start_utc, now_dt
+            ):
+                # Keep updated_at so an outdated suggestion is not listed first again
+                async with self._db.transaction() as conn:
+                    await conn.execute(
+                        """
+                        UPDATE coordinator_proposals
+                        SET status = 'STALE', stale_reason = 'suggested_time_passed'
+                        WHERE id = ? AND status = 'ACTIVE'
+                        """,
+                        (prop.id,),
+                    )
+                prop = prop.model_copy(
+                    update={
+                        "status": ProposalStatus.STALE,
+                        "stale_reason": "suggested_time_passed",
+                    }
+                )
+            elif prop.status == ProposalStatus.ACTIVE:
                 stale_reason: str | None = None
                 latest_ver = await self.get_latest_work_item_version(
                     source_id=prop.source_id, item_id=prop.source_item_id
@@ -2609,7 +2674,7 @@ class Repository:
                 await conn.execute(
                     """
                     UPDATE coordinator_proposals SET calendar_snapshot_hash = ?
-                    WHERE status = 'ACTIVE' AND calendar_snapshot_hash = ?
+                    WHERE status IN ('ACTIVE', 'NEEDS_CLOUD_CONSENT') AND calendar_snapshot_hash = ?
                     """,
                     (hash_after, hash_before),
                 )

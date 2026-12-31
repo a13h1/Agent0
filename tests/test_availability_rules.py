@@ -425,7 +425,7 @@ def test_compute_available_slots_populates_soft_conflicts_for_tentative_events()
     )
     assert res_busy.reliable is True
     assert len(res_busy.soft_conflicts) == 1
-    assert "Soft conflict (work_cal)" in res_busy.soft_conflicts[0]
+    assert "Soft conflict (work_cal)" in res_busy.soft_conflicts[0].label
 
     res_free = compute_available_slots(
         profile=_configured_profile(treat_tentative_as_busy=False),

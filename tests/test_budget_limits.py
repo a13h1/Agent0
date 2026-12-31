@@ -37,10 +37,10 @@ async def test_zero_run_budget_blocks_cloud_escalation(tmp_settings: Settings) -
 
 
 async def test_daily_global_budget_blocks_subsequent_cloud_runs(tmp_settings: Settings) -> None:
-    tmp_settings.daily_global_budget_microusd = 200
+    tmp_settings.daily_global_budget_microusd = 5000
     local = FakeLocalProvider(
         [
-            # Run 1 triggers cloud cascade costing 250 microusd (exceeds daily 200 after completion)
+            # Run 1 fits the daily budget and costs 4000 microusd, leaving too little for run 2
             ModelResponse(provider="local", model_id="t0", is_local=True, raw_parse_error="err1"),
             ModelResponse(provider="local", model_id="t0", is_local=True, raw_parse_error="err2"),
             # Run 2 tries to escalate to cloud -> blocked by daily budget!
@@ -55,7 +55,7 @@ async def test_daily_global_budget_blocks_subsequent_cloud_runs(tmp_settings: Se
                 model_id="gemini-2.5-flash",
                 is_local=False,
                 content="First run ok",
-                cost_microusd=250,
+                cost_microusd=4000,
             )
         ]
     )

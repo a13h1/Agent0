@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncGenerator
 from datetime import datetime, timedelta
@@ -15,9 +16,15 @@ from agento.coordinator.availability import default_unconfigured_availability_pr
 from agento.coordinator.cascade import LocalMeetingCascade
 from agento.coordinator.service import MAX_FETCH_ATTEMPTS, MeetingCoordinator
 from agento.coordinator.sync_worker import SyncWorker
-from agento.domain.errors import McpAuthError, McpBoundaryError, McpRateLimitError
+from agento.domain.errors import (
+    BudgetExceededError,
+    McpAuthError,
+    McpBoundaryError,
+    McpRateLimitError,
+)
 from agento.domain.models import (
     ChatMessage,
+    CloudConsentStatus,
     CoordinationWorkItem,
     CoordinatorSourceRecord,
     MeetingProposalRecord,
@@ -27,12 +34,14 @@ from agento.domain.models import (
     SourceStatus,
     WorkItemStatus,
 )
+from agento.domain.security import Sensitivity
 from agento.mcp.client import McpClientManager, McpSourceClient
 from agento.policy.quarantine import QuarantineExtractor
+from agento.providers.egress_gate import CloudEgressGate
 from agento.storage.db import Database
 from agento.storage.migrations import run_migrations
 from agento.storage.repository import Repository
-from tests.conftest import FakeClock
+from tests.conftest import FakeClock, FakeCloudProvider
 
 
 class FakeModel:
@@ -44,6 +53,7 @@ class FakeModel:
     def __init__(self) -> None:
         self.calls = 0
         self.windows: list[str] = []
+        self.needs_cloud = False
         self.last_prompt = ""
         self.before_select: Any = None
 
@@ -63,7 +73,11 @@ class FakeModel:
                 hook, self.before_select = self.before_select, None
                 await hook()
             self.last_prompt = messages[-1].content
-            content = {"selected_slot_index": 0, "why_it_fits": "First open slot"}
+            content = {
+                "selected_slot_index": None if self.needs_cloud else 0,
+                "why_it_fits": "First open slot",
+                "needs_cloud": self.needs_cloud,
+            }
         return ModelResponse(
             provider="local", model_id=model_id, is_local=True, content=json.dumps(content)
         )
@@ -86,6 +100,7 @@ class Harness:
         async def factory(_: CoordinatorSourceRecord) -> McpSourceClient:
             return cast(McpSourceClient, self)
 
+        self.client_factory = factory
         self.coordinator = MeetingCoordinator(
             settings=settings,
             repo=repo,
@@ -435,3 +450,158 @@ async def test_email_catch_up_survives_failures_and_is_bounded(
     await h.sync("mail")
     expected = h.clock.now() - timedelta(days=14)
     assert datetime.fromisoformat(h.email_window_start) == expected
+
+
+async def test_suggestion_whose_time_passed_becomes_stale(h: Harness) -> None:
+    before = await _ready_proposal(h)
+    calls = h.model.calls
+    h.clock.set(datetime.fromisoformat("2027-01-05T16:00:00+00:00"))
+    assert (await h.proposal()).status == ProposalStatus.ACTIVE
+    h.clock.set(datetime.fromisoformat("2027-01-05T16:00:01+00:00"))
+    prop = await h.proposal()
+    assert (prop.status, prop.stale_reason) == (ProposalStatus.STALE, "suggested_time_passed")
+    # Not moved to the top of the list, and nothing to recompute
+    assert prop.updated_at == before.updated_at
+    await h.process()
+    assert h.model.calls == calls
+
+
+async def test_other_times_drop_slots_that_became_busy_or_passed(h: Harness) -> None:
+    before = await _ready_proposal(h)
+    busy = before.alternatives[0].start_utc
+    h.events = [h.busy(busy)]
+    await h.sync()
+    after = await h.proposal()
+    assert after.status == ProposalStatus.ACTIVE
+    assert [a.start_utc for a in after.alternatives] == [
+        a.start_utc for a in before.alternatives[1:]
+    ]
+
+
+async def _needs_cloud_proposal(h: Harness) -> MeetingProposalRecord:
+    h.model.needs_cloud = True
+    await h.configure()
+    await h.sync("cal")
+    await h.sync("mail")
+    await h.process()
+    prop = await h.proposal()
+    assert prop.status == ProposalStatus.NEEDS_CLOUD_CONSENT
+    assert len(prop.alternatives) == 3
+    return prop
+
+
+async def _prepare_consent(h: Harness, prop: MeetingProposalRecord) -> str:
+    gate = CloudEgressGate(
+        provider=FakeCloudProvider([]),
+        repo=h.repo,
+        daily_budget_microusd=1_000_000,
+        settings=Settings(gemini_api_key="test-key"),
+    )
+    consent = await gate.prepare_cloud_consent(
+        session_id=(await h.repo.get_or_create_coordinator_session()).id,
+        run_id=prop.run_id,
+        proposal_id=prop.id,
+        messages=[ChatMessage(role="user", content="options")],
+    )
+    return consent.id
+
+
+async def test_cloud_options_follow_the_calendar_and_expire_old_previews(h: Harness) -> None:
+    prop = await _needs_cloud_proposal(h)
+    consent_id = await _prepare_consent(h, prop)
+    calls = h.model.calls
+
+    h.events = [h.busy("2027-01-18T03:00:00+00:00")]
+    await h.sync()
+    consent = await h.repo.get_cloud_consent(consent_id)
+    assert consent is not None and consent.status == CloudConsentStatus.PREPARED
+
+    h.events = [h.busy(prop.alternatives[1].start_utc)]
+    await h.sync()
+    await h.process()
+    after = await h.proposal()
+    assert after.status == ProposalStatus.NEEDS_CLOUD_CONSENT
+    assert after.alternatives == [prop.alternatives[0], prop.alternatives[2]]
+    consent = await h.repo.get_cloud_consent(consent_id)
+    assert consent is not None
+    assert (consent.status, consent.prepared_body_json) == (CloudConsentStatus.EXPIRED, None)
+    assert h.model.calls == calls
+
+
+async def test_cloud_proposal_is_recomputed_when_every_option_is_gone(h: Harness) -> None:
+    prop = await _needs_cloud_proposal(h)
+    h.model.needs_cloud = False
+    h.events = [h.busy(a.start_utc) for a in prop.alternatives]
+    await h.sync()
+    assert (await h.proposal()).status == ProposalStatus.STALE
+    await h.process()
+    assert (await h.proposal()).status == ProposalStatus.ACTIVE
+
+
+@pytest.mark.parametrize(("run_budget", "daily_budget"), [(100, 1_000_000), (50_000, 100)])
+async def test_first_cloud_call_must_fit_the_budget(
+    h: Harness, run_budget: int, daily_budget: int
+) -> None:
+    session = await h.repo.create_session(title="x", taint_level=Sensitivity.CLOUD_OK)
+    run = await h.repo.create_run(
+        session_id=session.id, user_prompt="x", budget_microusd=run_budget, max_steps=1
+    )
+    cloud = FakeCloudProvider([])
+    gate = CloudEgressGate(
+        provider=cloud,
+        repo=h.repo,
+        daily_budget_microusd=daily_budget,
+        settings=Settings(gemini_api_key="test-key"),
+    )
+    with pytest.raises(BudgetExceededError):
+        await gate.complete_checked(
+            session_id=session.id,
+            run_id=run.id,
+            step_num=1,
+            model_id="gemini-2.5-flash",
+            messages=[ChatMessage(role="user", content="hello")],
+            tools=[],
+        )
+    assert cloud.sent_bodies == []
+    assert await h.repo.list_egress() == []
+
+
+async def test_stop_ends_email_processing_started_by_a_sync(h: Harness) -> None:
+    entered = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def processor() -> int:
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+        return 0
+
+    worker = SyncWorker(
+        repo=h.repo,
+        mcp_manager=McpClientManager(),
+        client_factory=h.client_factory,
+        clock=h.clock.now,
+        work_processor=processor,
+    )
+    await worker.request_sync("mail")
+    await entered.wait()
+    await worker.stop()
+    assert cancelled.is_set()
+
+
+@pytest.mark.parametrize(
+    ("day", "mentioned"), [("2027-01-05", True), ("2027-01-15", False)]
+)
+async def test_only_same_day_soft_conflicts_are_mentioned(
+    h: Harness, day: str, mentioned: bool
+) -> None:
+    h.events = [{**h.busy(f"{day}T16:30:00+00:00"), "event_status": "tentative"}]
+    await h.configure()
+    await h.sync("cal")
+    await h.sync("mail")
+    await h.process()
+    prop = await h.proposal()
+    assert prop.suggested_start_utc == "2027-01-05T16:00:00+00:00"
+    assert ("soft conflict" in prop.why_it_fits) is mentioned

@@ -492,6 +492,18 @@ def _empty_slot_candidates() -> list[SlotCandidate]:
     return []
 
 
+class SoftConflict(BaseModel):
+    """Tentative or unanswered event treated as busy."""
+
+    start_utc: str
+    end_utc: str
+    label: str
+
+
+def _empty_soft_conflicts() -> list[SoftConflict]:
+    return []
+
+
 class AvailabilityGateResult(BaseModel):
     """Outcome of C4 deterministic availability evaluation and proposal gate."""
 
@@ -499,7 +511,7 @@ class AvailabilityGateResult(BaseModel):
     blocked_reasons: list[str] = Field(default_factory=list)
     affected_calendars: list[str] = Field(default_factory=list)
     candidates: list[SlotCandidate] = Field(default_factory=_empty_slot_candidates)
-    soft_conflicts: list[str] = Field(default_factory=list)
+    soft_conflicts: list[SoftConflict] = Field(default_factory=_empty_soft_conflicts)
     calendar_snapshot_hash: str = ""
 
 

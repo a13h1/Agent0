@@ -149,6 +149,33 @@ def test_e2e_connect_source_disclosure_and_error_states(
             page.locator("button[data-action='reconnect']").click()
             page.locator("button[id^='confirmReconnectBtn-']").click()
             page.locator("[data-source-status='FRESH']").wait_for(state="visible")
+
+            # A changed tool contract is shown for review, then pinned when accepted
+            changed_schema = {
+                "type": "object",
+                "properties": {
+                    "window_start_utc": {"type": "string"},
+                    "window_end_utc": {"type": "string"},
+                    "include_<b>holidays</b>": {"type": "boolean"},
+                },
+            }
+            cal_scenario_path_ok.write_text(
+                json.dumps(
+                    {
+                        "calendar_pages": [{"sync_mode": "snapshot", "events": []}],
+                        "schema_override": {"calendar_list_events": changed_schema},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            page.locator("button[data-action='sync']").click()
+            page.locator("[data-source-status='DISABLED_FOR_REVIEW']").wait_for(state="visible")
+            page.locator("button[data-action='reconnect']").click()
+            review = page.locator("[id^='reconnectTools-']")
+            review.get_by_text("Changed", exact=True).wait_for(state="visible")
+            assert "include_<b>holidays</b>" in review.inner_text()
+            page.locator("button[id^='confirmReconnectBtn-']").click()
+            page.locator("[data-source-status='FRESH']").wait_for(state="visible")
         finally:
             browser.close()
 

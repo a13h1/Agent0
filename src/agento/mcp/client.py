@@ -328,27 +328,27 @@ class McpSourceClient:
                 await task
 
 
-async def inspect_stdio_server_tool_hashes(
+async def inspect_stdio_server_tool_schemas(
     *,
     launch_command: list[str],
     extra_env: dict[str, str] | None = None,
     timeout_seconds: float = 15.0,
-) -> dict[str, str]:
-    """One-shot inspection of a local stdio MCP server's tool names and inputSchema SHA-256s."""
+) -> dict[str, dict[str, Any]]:
+    """One-shot inspection of a local stdio MCP server's tool names and input schemas."""
     params = StdioServerParameters(
         command=launch_command[0],
         args=launch_command[1:],
         env=build_minimal_subprocess_env(extra_env),
     )
 
-    async def _inspect() -> dict[str, str]:
+    async def _inspect() -> dict[str, dict[str, Any]]:
         async with (
             stdio_client(params) as (read_stream, write_stream),
             ClientSession(read_stream, write_stream) as session,
         ):
             await session.initialize()
             listed = await session.list_tools()
-            return {t.name: compute_tool_schema_sha256(dict(t.inputSchema)) for t in listed.tools}
+            return {t.name: dict(t.inputSchema) for t in listed.tools}
 
     try:
         return await asyncio.wait_for(_inspect(), timeout=timeout_seconds)
@@ -356,6 +356,19 @@ async def inspect_stdio_server_tool_hashes(
         raise McpBoundaryError("Timed out inspecting local stdio MCP server tools.") from exc
     except Exception as exc:
         raise McpBoundaryError(f"Failed to inspect local stdio MCP server: {exc}") from exc
+
+
+async def inspect_stdio_server_tool_hashes(
+    *,
+    launch_command: list[str],
+    extra_env: dict[str, str] | None = None,
+    timeout_seconds: float = 15.0,
+) -> dict[str, str]:
+    """One-shot inspection of a local stdio MCP server's tool names and inputSchema SHA-256s."""
+    schemas = await inspect_stdio_server_tool_schemas(
+        launch_command=launch_command, extra_env=extra_env, timeout_seconds=timeout_seconds
+    )
+    return {name: compute_tool_schema_sha256(schema) for name, schema in schemas.items()}
 
 
 class McpClientManager:

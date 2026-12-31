@@ -80,6 +80,8 @@ class SyncWorker:
         self._wake_event = asyncio.Event()
         self._loop_task: asyncio.Task[None] | None = None
         self._active_tasks: dict[str, asyncio.Task[int]] = {}
+        # Includes tasks past their sync and now processing emails, so stop() can await them
+        self._running_tasks: set[asyncio.Task[int]] = set()
         self._followup_needed: set[str] = set()
         self._sync_count_by_source: dict[str, int] = {}
 
@@ -115,7 +117,7 @@ class SyncWorker:
             with contextlib.suppress(BaseException):
                 await self._loop_task
             self._loop_task = None
-        for task in list(self._active_tasks.values()):
+        for task in list(self._running_tasks):
             task.cancel()
             with contextlib.suppress(BaseException):
                 await task
@@ -143,6 +145,8 @@ class SyncWorker:
             name=f"sync-source-{source_id}",
         )
         self._active_tasks[source_id] = task
+        self._running_tasks.add(task)
+        task.add_done_callback(self._running_tasks.discard)
         self._wake_event.set()
         return True
 
