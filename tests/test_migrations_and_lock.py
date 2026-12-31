@@ -168,8 +168,8 @@ async def test_legacy_milestone1_db_upgrades_to_v2_preserving_audit_chain(tmp_pa
     await db.connect(initialize_schema=False)
     try:
         applied = await run_migrations(db)
-        assert applied == [1, 2, 3, 4]
-        assert await get_applied_versions(db) == [1, 2, 3, 4]
+        assert applied == [1, 2, 3, 4, 5]
+        assert await get_applied_versions(db) == [1, 2, 3, 4, 5]
 
         # Re-running migrations is idempotent
         assert await run_migrations(db) == []

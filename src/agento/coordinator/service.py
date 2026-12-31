@@ -6,10 +6,12 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from agento.config import Settings
 from agento.coordinator.availability import compute_available_slots
 from agento.coordinator.cascade import LocalMeetingCascade
+from agento.coordinator.requested_time import shortlist_slots
 from agento.domain.errors import (
     McpAuthError,
     McpRateLimitError,
@@ -58,6 +60,26 @@ def _classify_email_task_class(
     if len(requested_windows) > 2:
         return "ambiguous"
     return "clear"
+
+
+_TIMING_CONTEXT = {
+    "matched": "Every slot below matches the requested time.",
+    "no_open_match": "No open slot matches the requested time; pick the closest alternative.",
+    "not_understood": "The requested time was not checked; compare it with each slot yourself.",
+    "not_requested": "No specific time was requested.",
+}
+
+
+def _requested_at(item: CoordinationWorkItem) -> datetime:
+    """When the email arrived, so "tomorrow" in an older email keeps its original meaning."""
+    for value in (item.source_received_at, item.created_at):
+        try:
+            parsed = datetime.fromisoformat(value) if value else None
+        except ValueError:
+            continue
+        if parsed is not None and parsed.tzinfo is not None:
+            return parsed
+    raise ValueError("Work item has no valid timestamp.")
 
 
 class MeetingCoordinator:
@@ -293,6 +315,7 @@ class MeetingCoordinator:
             events=events,
             now_utc=now,
             duration_minutes=extracted.duration_minutes,
+            max_candidates=None,
         )
 
         source_refs = [
@@ -370,6 +393,17 @@ class MeetingCoordinator:
             await self._emit_proposal_audit(sess.id, run_id, prop)
             return prop
 
+        # Honor the requested time before capping how many slots the model sees
+        requested_at = _requested_at(item)
+        shortlist = shortlist_slots(
+            slots=avail.candidates,
+            requested_windows=extracted.requested_windows,
+            requested_at=requested_at,
+            timezone=profile.timezone,
+        )
+        candidates = shortlist.candidates
+        sent_on = requested_at.astimezone(ZoneInfo(profile.timezone)).strftime("%A %Y-%m-%d")
+
         # 4. Local System 1 -> System 2 cascade (strictly tool-less, zero silent cloud fallback)
         task_class = _classify_email_task_class(
             requested_windows=extracted.requested_windows,
@@ -382,14 +416,17 @@ class MeetingCoordinator:
             task_class=task_class,
             intent_summary=extracted.intent_summary,
             requested_windows=extracted.requested_windows,
-            candidates=avail.candidates,
+            candidates=candidates,
+            timing_context=f"Email received: {sent_on}\n{_TIMING_CONTEXT[shortlist.match]}\n",
         )
 
         if outcome.status == "OK" and outcome.selected_slot_index is not None:
-            chosen = avail.candidates[outcome.selected_slot_index]
-            alts = [
-                c for i, c in enumerate(avail.candidates) if i != outcome.selected_slot_index
-            ][:3]
+            chosen = candidates[outcome.selected_slot_index]
+            alts = [c for i, c in enumerate(candidates) if i != outcome.selected_slot_index][:3]
+            why = outcome.why_it_fits
+            if shortlist.match == "no_open_match":
+                # Stated by AgentO, never left to the model's rationale
+                why = f"No open slot was found at the requested time; this is an alternative. {why}"
             prop = await self._repo.save_proposal_and_finish_work_atomic(
                 work_item=item,
                 run_id=run_id,
@@ -397,7 +434,7 @@ class MeetingCoordinator:
                 stale_reason=None,
                 suggested_start_utc=chosen.start_utc,
                 suggested_end_utc=chosen.end_utc,
-                why_it_fits=outcome.why_it_fits,
+                why_it_fits=why,
                 source_context=source_refs,
                 alternatives=alts,
                 calendar_snapshot_hash=avail.calendar_snapshot_hash,
@@ -416,7 +453,7 @@ class MeetingCoordinator:
                 suggested_end_utc=None,
                 why_it_fits=outcome.why_it_fits,
                 source_context=source_refs,
-                alternatives=avail.candidates[:3],
+                alternatives=candidates[:3],
                 calendar_snapshot_hash=avail.calendar_snapshot_hash,
                 availability_updated_at=profile.updated_at,
                 model_disclosure=outcome.disclosure,

@@ -473,6 +473,7 @@ class CoordinationWorkItem(BaseModel):
     proposal_id: str | None = None
     error_category: str | None = None
     attempt_count: int = 0
+    source_received_at: str | None = None
     created_at: str
     updated_at: str
 

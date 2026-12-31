@@ -108,6 +108,7 @@ class LocalMeetingCascade:
         intent_summary: str,
         requested_windows: list[str],
         candidates: list[SlotCandidate],
+        timing_context: str = "",
         force_tier: Literal["system1_only", "system2_only", "routed_local"] = "routed_local",
     ) -> LocalCascadeOutcome:
         if not candidates:
@@ -134,6 +135,7 @@ class LocalMeetingCascade:
                     f"Task class: {task_class}\n"
                     f"Sanitized intent: {intent_summary}\n"
                     f"Requested windows: {requested_windows}\n"
+                    f"{timing_context}"
                     f"Verified open slots:\n{slot_lines}"
                 ),
             ),

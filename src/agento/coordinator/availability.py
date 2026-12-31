@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import sys
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -385,9 +386,12 @@ def compute_available_slots(
     window_start_utc: datetime | None = None,
     window_end_utc: datetime | None = None,
     step_minutes: int = 30,
-    max_candidates: int = 6,
+    max_candidates: int | None = 6,
 ) -> AvailabilityGateResult:
-    """Evaluate C4 proposal gate and return deterministically verified available slots."""
+    """Evaluate C4 proposal gate and return deterministically verified available slots.
+
+    `max_candidates=None` returns every open slot in the window.
+    """
     snapshot_hash = compute_calendar_snapshot_hash(events)
     blocked_reasons: list[str] = []
     affected_calendars: list[str] = []
@@ -501,9 +505,10 @@ def compute_available_slots(
     slot_delta = timedelta(minutes=dur)
     step_delta = timedelta(minutes=step_minutes)
 
+    limit = max_candidates if max_candidates is not None else sys.maxsize
     candidates: list[SlotCandidate] = []
     cur_date = local_start_date
-    while cur_date <= local_end_date and len(candidates) < max_candidates:
+    while cur_date <= local_end_date and len(candidates) < limit:
         day_key = WEEKDAY_KEYS[cur_date.weekday()]
         wh = validated.working_hours[day_key]
         if wh.enabled:
@@ -512,7 +517,7 @@ def compute_available_slots(
             cursor_local = datetime.combine(cur_date, start_t)
             day_end_local = datetime.combine(cur_date, end_t)
 
-            while cursor_local + slot_delta <= day_end_local and len(candidates) < max_candidates:
+            while cursor_local + slot_delta <= day_end_local and len(candidates) < limit:
                 cand_end_local = cursor_local + slot_delta
                 # C4 DST rule: never propose slot whose start or end is nonexistent or repeated
                 if (

@@ -43,6 +43,8 @@ class FakeModel:
 
     def __init__(self) -> None:
         self.calls = 0
+        self.windows: list[str] = []
+        self.last_prompt = ""
         self.before_select: Any = None
 
     async def complete(
@@ -51,11 +53,16 @@ class FakeModel:
         assert tools == []
         self.calls += 1
         if "UNTRUSTED EMAIL" in messages[-1].content:
-            content: dict[str, Any] = {"intent_summary": "30 min chat", "duration_minutes": 30}
+            content: dict[str, Any] = {
+                "intent_summary": "30 min chat",
+                "duration_minutes": 30,
+                "requested_windows": self.windows,
+            }
         else:
             if self.before_select is not None:
                 hook, self.before_select = self.before_select, None
                 await hook()
+            self.last_prompt = messages[-1].content
             content = {"selected_slot_index": 0, "why_it_fits": "First open slot"}
         return ModelResponse(
             provider="local", model_id=model_id, is_local=True, content=json.dumps(content)
@@ -70,7 +77,8 @@ class Harness:
         self.clock = clock
         self.model = FakeModel()
         self.events: list[dict[str, Any]] = []
-        self.emails = [{"message_id": "m1", "version_etag": "1"}]
+        self.email_window_start = ""
+        self.emails: list[dict[str, Any]] = [{"message_id": "m1", "version_etag": "1"}]
         self.body_error: Exception | None = None
         self.body_fetches = 0
         settings = Settings()
@@ -93,12 +101,18 @@ class Harness:
         )
 
     async def call_tool_text(self, tool_name: str, arguments: dict[str, Any]) -> tuple[str, int]:
-        del arguments
         payload: dict[str, Any]
         if tool_name == "calendar_list_events":
             payload = {"events": self.events}
         elif tool_name == "email_list_messages":
-            payload = {"messages": self.emails}
+            self.email_window_start = arguments["window_start_utc"]
+            payload = {
+                "messages": [
+                    m
+                    for m in self.emails
+                    if m.get("received_at_utc", "9999") >= self.email_window_start
+                ]
+            }
         else:
             self.body_fetches += 1
             if self.body_error is not None:
@@ -351,3 +365,73 @@ async def test_unexpected_error_does_not_strand_item_or_block_queue(
     assert items["m1"].attempt_count == 3
     assert items["m1"].transient_body is None
     assert len(await h.repo.list_runs()) == 2
+
+
+async def test_requested_day_beyond_first_slots_is_suggested(h: Harness) -> None:
+    h.model.windows = ["Friday afternoon"]
+    await h.configure()
+    await h.sync("cal")
+    await h.sync("mail")
+    await h.process()
+    prop = await h.proposal()
+    assert prop.suggested_start_utc == "2027-01-08T12:00:00+00:00"
+    assert all(a.start_utc.startswith("2027-01-08") for a in prop.alternatives)
+    assert "Every slot below matches" in h.model.last_prompt
+
+
+async def test_fully_booked_request_is_disclosed_as_alternative(h: Harness) -> None:
+    h.model.windows = ["Friday"]
+    h.events = [h.busy("2027-01-08T00:00:00+00:00", minutes=60 * 24)]
+    await h.configure()
+    await h.sync("cal")
+    await h.sync("mail")
+    await h.process()
+    prop = await h.proposal()
+    assert prop.status == ProposalStatus.ACTIVE
+    assert prop.why_it_fits.startswith("No open slot was found at the requested time")
+
+
+async def test_mail_from_a_long_gap_is_found_and_read_as_of_its_arrival(h: Harness) -> None:
+    h.emails = []
+    await h.configure()
+    await h.sync("mail")
+    assert h.email_window_start == "2027-01-05T15:00:00+00:00"
+
+    # Written on Wednesday while the Mac was off until Thursday: "tomorrow" is Thursday
+    h.model.windows = ["tomorrow"]
+    h.emails = [
+        {"message_id": "m1", "version_etag": "1", "received_at_utc": "2027-01-06T09:00:00+00:00"}
+    ]
+    h.clock.set(datetime.fromisoformat("2027-01-07T08:00:00+00:00"))
+    await h.sync("cal")
+    await h.sync("mail")
+    assert h.email_window_start == "2027-01-05T15:00:00+00:00"
+    await h.process()
+    prop = await h.proposal()
+    assert prop.suggested_start_utc is not None
+    assert prop.suggested_start_utc.startswith("2027-01-07")
+    assert "Email received: Wednesday 2027-01-06" in h.model.last_prompt
+
+
+async def test_email_catch_up_survives_failures_and_is_bounded(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await h.configure()
+    await h.sync("mail")
+    real = h.call_tool_text
+
+    async def fail(tool_name: str, arguments: dict[str, Any]) -> tuple[str, int]:
+        raise McpBoundaryError("offline")
+
+    monkeypatch.setattr(h, "call_tool_text", fail)
+    h.clock.advance(hours=6)
+    await h.sync("mail")
+    monkeypatch.setattr(h, "call_tool_text", real)
+    h.clock.advance(hours=6)
+    await h.sync("mail")
+    assert h.email_window_start == "2027-01-05T15:00:00+00:00"
+
+    h.clock.advance(hours=24 * 60)
+    await h.sync("mail")
+    expected = h.clock.now() - timedelta(days=14)
+    assert datetime.fromisoformat(h.email_window_start) == expected

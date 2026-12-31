@@ -255,6 +255,7 @@ CREATE TABLE IF NOT EXISTS coordinator_work_items (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     next_attempt_at TEXT,
+    source_received_at TEXT,
     UNIQUE (source_id, item_id, item_version)
 );
 

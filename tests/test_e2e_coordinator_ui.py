@@ -301,7 +301,11 @@ def test_e2e_availability_proposal_review_stale_update_responsive_and_a11y(
                 encoding="utf-8",
             )
             for content in (
-                {"intent_summary": "30 min sync", "duration_minutes": 30},
+                {
+                    "intent_summary": "30 min sync",
+                    "requested_windows": ["tomorrow morning"],
+                    "duration_minutes": 30,
+                },
                 {"selected_slot_index": 0, "why_it_fits": "Next open time.", "needs_cloud": False},
             ):
                 local.push(
@@ -323,8 +327,8 @@ def test_e2e_availability_proposal_review_stale_update_responsive_and_a11y(
                                     {
                                         "calendar_id": "primary",
                                         "event_id": "ev_new_conflict",
-                                        "start_utc": "2027-01-05T17:00:00Z",
-                                        "end_utc": "2027-01-05T18:00:00Z",
+                                        "start_utc": "2027-01-06T17:00:00Z",
+                                        "end_utc": "2027-01-06T18:00:00Z",
                                         "event_timezone": "America/Los_Angeles",
                                     }
                                 ],
@@ -353,7 +357,7 @@ def test_e2e_availability_proposal_review_stale_update_responsive_and_a11y(
             page.wait_for_timeout(800)
             page.click("#refreshProposalsBtn")
             page.locator("[data-proposal-status='ACTIVE']").wait_for(state="visible")
-            assert "2027-01-05T18:00:00+00:00" in page.locator(
+            assert "2027-01-06T18:00:00+00:00" in page.locator(
                 "#proposalWorkspaceSection"
             ).inner_text()
 

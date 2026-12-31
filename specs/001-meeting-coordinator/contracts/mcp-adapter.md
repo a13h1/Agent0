@@ -55,6 +55,7 @@ On every server startup/reconnect (before invoking any data tool):
   - Rate limit (429 / retry-after) → `STALE` honoring provider retry hint within bounded backoff.
   - Invalid/expired cursor → trigger bounded full-window resync into fresh snapshot; block proposals until complete.
   - Cursor deltas never extend claimed coverage: `window_end_utc` stays at the last full fetch. When it trails the moving horizon by more than 24h (or 10% of the horizon, if shorter), refetch the full window with `cursor = null`.
+  - Email listing starts 1h before the last successful sync, reaching back at most 14 days, so mail that arrived during downtime is still found. A first sync covers the last hour.
   - Failed syncs never trigger an immediate HINT1 follow-up; `dirty` stays latched until the next backoff-scheduled attempt.
   - Schema drift or auth failure during server startup applies the same stop rules as during a call.
   - Partial multi-page failure / timeout → rollback transaction, preserve prior cursor/snapshot, mark `STALE`.

@@ -33,6 +33,8 @@ from agento.storage.repository import EVENT_RETENTION_LOOKBACK, Repository
 
 # Sync windows start this far in the past; retention keeps ended events for the same period.
 SYNC_LOOKBACK = EVENT_RETENTION_LOOKBACK
+# After a long gap, email listing reaches back to the last successful sync, up to this limit.
+MAX_EMAIL_CATCH_UP = timedelta(days=14)
 
 logger = logging.getLogger("agento.sync_worker")
 
@@ -248,6 +250,12 @@ class SyncWorker:
         profile = await self._repo.get_availability_profile()
         horizon_days = profile.search_horizon_days
         window_start = now - SYNC_LOOKBACK
+        if src.kind == SourceKind.EMAIL and src.last_success_at is not None:
+            # Mail that arrived while the app was off, asleep, or failing must still be listed
+            last_success = datetime.fromisoformat(src.last_success_at).astimezone(UTC)
+            window_start = max(
+                now - MAX_EMAIL_CATCH_UP, min(window_start, last_success - SYNC_LOOKBACK)
+            )
         window_end = now + timedelta(days=horizon_days)
         window_start_iso = window_start.isoformat()
         window_end_iso = window_end.isoformat()

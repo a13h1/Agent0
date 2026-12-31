@@ -14,7 +14,7 @@ from agento.storage.db import Database
 
 MigrationFn = Callable[[aiosqlite.Connection], Awaitable[None]]
 
-LATEST_SCHEMA_VERSION = 4
+LATEST_SCHEMA_VERSION = 5
 
 
 @dataclass(frozen=True)
@@ -588,6 +588,12 @@ async def _migrate_v4_work_item_retry(conn: aiosqlite.Connection) -> None:
         await conn.execute("ALTER TABLE coordinator_work_items ADD COLUMN next_attempt_at TEXT")
 
 
+async def _migrate_v5_email_received_time(conn: aiosqlite.Connection) -> None:
+    """Upgrade to v5: when an email arrived, so relative dates keep their meaning."""
+    if "source_received_at" not in await _table_columns(conn, "coordinator_work_items"):
+        await conn.execute("ALTER TABLE coordinator_work_items ADD COLUMN source_received_at TEXT")
+
+
 DEFAULT_MIGRATIONS: tuple[MigrationStep, ...] = (
     MigrationStep(version=1, name="baseline_milestone1", apply=_migrate_v1_baseline),
     MigrationStep(
@@ -601,6 +607,7 @@ DEFAULT_MIGRATIONS: tuple[MigrationStep, ...] = (
         apply=_migrate_v3_cloud_consent_and_retention_scrub,
     ),
     MigrationStep(version=4, name="work_item_retry", apply=_migrate_v4_work_item_retry),
+    MigrationStep(version=5, name="email_received_time", apply=_migrate_v5_email_received_time),
 )
 
 

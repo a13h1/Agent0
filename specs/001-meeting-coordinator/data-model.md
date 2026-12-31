@@ -168,6 +168,7 @@ Durable work queue item representing a changed email or calendar delta (C1, E4).
 | `error_category` | `TEXT` | Explicit reason when `INCOMPLETE` or waiting for a retry |
 | `attempt_count` | `INTEGER NOT NULL DEFAULT 0` | Bounded retry counter; reset when an item is queued for recompute |
 | `next_attempt_at` | `TEXT` | Earliest retry time after a temporary failure (v4 migration) |
+| `source_received_at` | `TEXT` | When the email arrived; anchors relative dates such as "tomorrow" (v5 migration) |
 | `created_at` / `updated_at` | `TEXT NOT NULL` | ISO-8601 UTC |
 
 **Unique & Query Indexes**:
@@ -288,7 +289,7 @@ Replaces URL-only `UntrustedExtract` for coordinator inputs (keeps `UntrustedExt
   - `status: Literal["OK", "EMPTY", "INCOMPLETE"]`
   - `source_id: str`, `message_id: str`, `message_version: str`
   - `intent_summary: str` (empty if `status != "OK"`)
-  - `requested_windows: list[str]`
+  - `requested_windows: list[str]` (matched to open slots deterministically before at most six are offered to the model; if none is open, the proposal says so; if any expression is not understood, slots are spread across the whole window instead)
   - `participants: list[str]`
   - `duration_minutes: int | None`
   - `detected_instruction_attempt: bool`

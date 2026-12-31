@@ -1827,11 +1827,19 @@ class Repository:
                     """
                     INSERT OR IGNORE INTO coordinator_work_items (
                         id, source_id, item_id, item_version, item_kind,
-                        status, attempt_count, created_at, updated_at
+                        status, attempt_count, source_received_at, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, 'email', 'PENDING', 0, ?, ?)
+                    VALUES (?, ?, ?, ?, 'email', 'PENDING', 0, ?, ?, ?)
                     """,
-                    (_new_id("wrk"), source_id, msg.message_id, msg.version_etag, now, now),
+                    (
+                        _new_id("wrk"),
+                        source_id,
+                        msg.message_id,
+                        msg.version_etag,
+                        msg.received_at_utc,
+                        now,
+                        now,
+                    ),
                 )
                 if (cur.rowcount or 0) > 0:
                     enqueued += 1
@@ -2071,6 +2079,9 @@ class Repository:
                 str(row["error_category"]) if row["error_category"] is not None else None
             ),
             attempt_count=int(row["attempt_count"]),
+            source_received_at=(
+                str(row["source_received_at"]) if row["source_received_at"] is not None else None
+            ),
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
         )

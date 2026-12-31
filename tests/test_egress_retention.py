@@ -310,8 +310,8 @@ async def test_legacy_v1_d13_migration_classifies_unknown_before_scrub_and_start
     await db.connect(initialize_schema=False)
     try:
         applied = await run_migrations(db)
-        assert applied == [1, 2, 3, 4]
-        assert await get_applied_versions(db) == [1, 2, 3, 4]
+        assert applied == [1, 2, 3, 4, 5]
+        assert await get_applied_versions(db) == [1, 2, 3, 4, 5]
 
         repo = Repository(db)
         records = {r.id: r for r in await repo.list_egress_redacted(limit=10)}

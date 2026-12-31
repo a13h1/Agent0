@@ -18,6 +18,7 @@ from agento.coordinator.availability import (
     normalize_calendar_event,
 )
 from agento.coordinator.cascade import LocalMeetingCascade
+from agento.coordinator.requested_time import shortlist_slots
 from agento.domain.models import (
     CoordinatorSourceRecord,
     NormalizedCalendarEvent,
@@ -175,7 +176,14 @@ async def run_comparative_evaluation(
                 events=events,
                 now_utc=now,
                 duration_minutes=case.duration_minutes,
+                max_candidates=None,
             )
+            candidates = shortlist_slots(
+                slots=avail.candidates,
+                requested_windows=case.requested_windows,
+                requested_at=now,
+                timezone=profile.timezone,
+            ).candidates
 
             actual_outcome: str
             tier_used: str
@@ -201,7 +209,7 @@ async def run_comparative_evaluation(
                     task_class=case.scenario_class,
                     intent_summary=case.quarantine_summary,
                     requested_windows=case.requested_windows,
-                    candidates=avail.candidates,
+                    candidates=candidates,
                     force_tier="system2_only",
                 )
                 tier_used = "T1_CHEAP"
@@ -222,7 +230,7 @@ async def run_comparative_evaluation(
                     task_class=case.scenario_class,
                     intent_summary=case.quarantine_summary,
                     requested_windows=case.requested_windows,
-                    candidates=avail.candidates,
+                    candidates=candidates,
                     force_tier=local_mode,
                 )
                 tier_used = out.disclosure.tier
