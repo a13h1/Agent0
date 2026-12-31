@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from agento.config import Settings
-from agento.coordinator.availability import compute_available_slots
+from agento.coordinator.availability import compute_available_slots, soft_conflicts_on_slot_day
 from agento.coordinator.cascade import LocalMeetingCascade
 from agento.coordinator.requested_time import shortlist_slots
 from agento.domain.errors import (
@@ -223,10 +223,19 @@ class MeetingCoordinator:
             if self._close_source is not None:
                 await self._close_source(source.id)
             is_auth = isinstance(exc, McpAuthError)
+            err_cat = "auth_error" if is_auth else "tool_schema_changed"
             await self._repo.update_coordinator_source_state(
                 source.id,
                 status=SourceStatus.AUTH_ERROR if is_auth else SourceStatus.DISABLED_FOR_REVIEW,
-                last_error_category="auth_error" if is_auth else "tool_schema_changed",
+                last_error_category=err_cat,
+            )
+            await self._repo.record_sync_transition_audit(
+                source_id=source.id,
+                phase="email_fetch",
+                outcome="auth_halted" if is_auth else "disabled_for_review",
+                error_category=err_cat,
+                attempt=item.attempt_count,
+                run_id=item.run_id,
             )
             await self._repo.defer_work_item(item.id, error_category=category, delay_seconds=0)
             return
@@ -437,6 +446,10 @@ class MeetingCoordinator:
             if shortlist.match == "no_open_match":
                 # Stated by AgentO, never left to the model's rationale
                 why = f"No open slot was found at the requested time; this is an alternative. {why}"
+            nearby = soft_conflicts_on_slot_day(avail.soft_conflicts, chosen)
+            if nearby:
+                callout = "; ".join(c.label for c in nearby[:2])
+                why = f"{why} Avoids {len(nearby)} soft conflict(s) that day: {callout}."
             prop = await self._repo.save_proposal_and_finish_work_atomic(
                 work_item=item,
                 run_id=run_id,

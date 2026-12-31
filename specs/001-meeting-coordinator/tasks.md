@@ -259,3 +259,15 @@ description: "Executable, dependency-ordered task list for Local-First Event-Dri
 - `FR-008`, `FR-009`, `FR-014`, `FR-015`, `SC-004`, `SC-007` → `US3` (`T035`–`T046`)
 - `FR-010`–`FR-012`, `SC-003` → `US4` (`T047`–`T059`)
 - `FR-013`, `SC-005`, `SC-008` → `US4` (`T054`–`T056`) + `US5` (`T060`–`T067`) + `Phase 8` (`T068`–`T069`)
+
+
+---
+
+## Phase 9: Convergence
+
+- [X] T070 Wire `SystemOneLocalProvider` from `settings.tier0_system1_base_url` as the default System 1 local provider in `AppContainer.__init__` (`src/agento/api/app.py`) with graceful local fallback to System 2 when unreachable, plus tests verifying live wiring in `tests/test_coordinator_local.py` per FR-008 / US3/AC3 / Constitution I (partial)
+- [X] T071 Emit content-free `AuditEventType.SYNC_TRANSITION` records to `audit_events` on schema drift (`DISABLED_FOR_REVIEW`), auth halt (`AUTH_ERROR`), and sync state transitions in `src/agento/coordinator/sync_worker.py` and `src/agento/coordinator/service.py`, with verification in `tests/test_sync_worker.py` and `tests/test_mcp_boundary.py` per FR-013 / contracts/mcp-adapter.md §3 / Constitution V (missing)
+- [X] T072 Populate `AvailabilityGateResult.soft_conflicts` from tentative/unanswered events in `src/agento/coordinator/availability.py` and surface soft-conflict callouts in `MeetingCoordinator` proposal rationale (`Why it fits`) in `src/agento/coordinator/service.py`, with tests in `tests/test_availability_rules.py` and `tests/test_coordinator_local.py` per FR-007 / US2/AC3 / contracts/ui-states.md §1 (partial)
+- [X] T073 Add in-app Reconnect / Review & Reconnect (calling `POST /api/coordinator/sources/{source_id}/reconnect`) and manual Sync retry controls on `.coord-source-row` for `AUTH_ERROR`, `DISABLED_FOR_REVIEW`, and `STALE` sources in `src/agento/api/static/index.html`, with Playwright coverage in `tests/test_e2e_coordinator_ui.py` per US1/AC4 / FR-003 / contracts/ui-states.md §2 (partial)
+- [X] T074 Compute actual `cost_microusd` for the `approved_cloud` evaluation arm from model response cost/usage and verified pricing instead of hardcoding `120` in `src/agento/coordinator/eval_runner.py`, with assertions in `tests/test_task_outcomes.py` per SC-008 / FR-011 (partial)
+- [X] T075 Add a live 15-minute expiry countdown and client-side expiry timer that disables approval and renders the expired preview state once `expires_at` passes while the inline `Cloud release preview` remains open in `src/agento/api/static/index.html`, with Playwright coverage in `tests/test_e2e_coordinator_ui.py` per US4/AC3 / contracts/ui-states.md §1 (partial)

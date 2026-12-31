@@ -96,6 +96,19 @@ def _new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:16]}"
 
 
+_OPEN_PROPOSAL_STATUSES = (ProposalStatus.ACTIVE, ProposalStatus.NEEDS_CLOUD_CONSENT)
+_PROPOSAL_DISPLAY_ORDER = {
+    ProposalStatus.ACTIVE: 0,
+    ProposalStatus.NEEDS_CLOUD_CONSENT: 1,
+    ProposalStatus.INCOMPLETE: 2,
+    ProposalStatus.STALE: 2,
+}
+
+
+def _has_started(start_utc: str | None, now: datetime) -> bool:
+    return start_utc is not None and datetime.fromisoformat(start_utc) < now
+
+
 class Repository:
     """Data access layer for AgentO's SQLite flight recorder and state machine."""
 
@@ -684,11 +697,10 @@ class Repository:
             )
             run_spent_row = await run_spent_cur.fetchone()
             run_spent = int(run_spent_row["total"]) if run_spent_row else 0
-            if run_spent >= run_budget or (
-                run_spent > 0 and run_spent + reserved_microusd > run_budget
-            ):
+            if run_spent >= run_budget or run_spent + reserved_microusd > run_budget:
                 raise BudgetExceededError(
-                    f"Run {run_id} exhausted budget ({run_spent} / {run_budget} microusd)."
+                    f"Run {run_id} cannot reserve {reserved_microusd} microusd "
+                    f"({run_spent} / {run_budget} already used)."
                 )
 
             daily_cur = await conn.execute(
@@ -710,12 +722,13 @@ class Repository:
             )
             daily_row = await daily_cur.fetchone()
             daily_spent = int(daily_row["total"]) if daily_row else 0
-            if daily_spent >= daily_budget_microusd or (
-                daily_spent > 0 and daily_spent + reserved_microusd > daily_budget_microusd
+            if (
+                daily_spent >= daily_budget_microusd
+                or daily_spent + reserved_microusd > daily_budget_microusd
             ):
                 raise BudgetExceededError(
-                    f"Daily global budget exhausted "
-                    f"({daily_spent} / {daily_budget_microusd} microusd)."
+                    f"Daily global budget cannot reserve {reserved_microusd} microusd "
+                    f"({daily_spent} / {daily_budget_microusd} already used)."
                 )
 
             await conn.execute(
@@ -1679,13 +1692,18 @@ class Repository:
         reason: Literal["calendar_changed", "rules_updated"],
         proposal_id: str | None = None,
     ) -> int:
-        """Deterministically recheck ACTIVE proposals after calendar or rule changes.
+        """Deterministically recheck open proposals after calendar or rule changes.
 
-        A slot that is still open stays ACTIVE. Otherwise the proposal becomes STALE and its
-        email is queued again for a new suggestion. Returns the number of proposals checked.
+        Covers ACTIVE and NEEDS_CLOUD_CONSENT. Alternatives that no longer fit are dropped, and
+        an undecided cloud preview listing one is expired. If the suggested slot is gone (or, when
+        awaiting consent, every option is), the proposal becomes STALE and its email is queued
+        again for a new suggestion. Returns the number of proposals checked.
         """
         cur = await conn.execute(
-            "SELECT * FROM coordinator_proposals WHERE status = 'ACTIVE' AND (? IS NULL OR id = ?)",
+            """
+            SELECT * FROM coordinator_proposals
+            WHERE status IN ('ACTIVE', 'NEEDS_CLOUD_CONSENT') AND (? IS NULL OR id = ?)
+            """,
             (proposal_id, proposal_id),
         )
         proposals = [self._row_to_proposal(r) for r in await cur.fetchall()]
@@ -1698,29 +1716,44 @@ class Repository:
         events = await self.list_coordinator_events()
         snapshot_hash = compute_calendar_snapshot_hash(events)
 
+        def still_open(start_utc: str | None, end_utc: str | None) -> bool:
+            return is_slot_still_open(
+                profile=profile, events=events, start_utc=start_utc, end_utc=end_utc
+            )
+
         for prop in proposals:
             stale_reason: str = reason
             requeue = False
+            alternatives = [
+                a
+                for a in prop.alternatives
+                if not _has_started(a.start_utc, now_dt) and still_open(a.start_utc, a.end_utc)
+            ]
+            if prop.status == ProposalStatus.NEEDS_CLOUD_CONSENT:
+                usable = bool(alternatives)
+            else:
+                usable = still_open(prop.suggested_start_utc, prop.suggested_end_utc)
+
             if await self._is_superseded(prop):
                 stale_reason = "superseded_version"
-            elif (
-                prop.suggested_start_utc is not None
-                and datetime.fromisoformat(prop.suggested_start_utc) <= now_dt
-            ):
-                pass  # The suggested time already passed: nothing useful to recompute
-            elif is_slot_still_open(
-                profile=profile,
-                events=events,
-                start_utc=prop.suggested_start_utc,
-                end_utc=prop.suggested_end_utc,
-            ):
+            elif _has_started(prop.suggested_start_utc, now_dt):
+                stale_reason = "suggested_time_passed"  # Nothing useful to recompute
+            elif usable:
+                if len(alternatives) < len(prop.alternatives):
+                    await self._expire_undecided_consents(conn, prop.id)
                 await conn.execute(
                     """
                     UPDATE coordinator_proposals
-                    SET calendar_snapshot_hash = ?, availability_updated_at = ?
+                    SET calendar_snapshot_hash = ?, availability_updated_at = ?,
+                        alternatives_json = ?
                     WHERE id = ?
                     """,
-                    (snapshot_hash, profile.updated_at, prop.id),
+                    (
+                        snapshot_hash,
+                        profile.updated_at,
+                        json.dumps([a.model_dump() for a in alternatives]),
+                        prop.id,
+                    ),
                 )
                 continue
             else:
@@ -1733,9 +1766,23 @@ class Repository:
                 """,
                 (stale_reason, now, prop.id),
             )
+            await self._expire_undecided_consents(conn, prop.id)
             if requeue:
                 await self._requeue_work_item(conn, prop.work_item_id)
         return len(proposals)
+
+    async def _expire_undecided_consents(
+        self, conn: aiosqlite.Connection, proposal_id: str
+    ) -> None:
+        """Expire and scrub previews whose payload no longer matches the calendar."""
+        await conn.execute(
+            """
+            UPDATE cloud_consents
+            SET status = 'EXPIRED', prepared_body_json = NULL, scrubbed_at = ?
+            WHERE status = 'PREPARED' AND proposal_id = ?
+            """,
+            (self.now_iso(), proposal_id),
+        )
 
     async def _requeue_unblocked_proposals(
         self, conn: aiosqlite.Connection, *, inputs_changed: bool
@@ -2011,6 +2058,7 @@ class Repository:
                 )
                 if (cur.rowcount or 0) > 0:
                     enqueued += 1
+                    await self._retire_older_versions(conn, source_id, msg)
 
             dirty_sql = "dirty = 0," if clear_dirty else ""
             await conn.execute(
@@ -2034,6 +2082,87 @@ class Repository:
                 ),
             )
         return enqueued
+
+    async def _retire_older_versions(
+        self, conn: aiosqlite.Connection, source_id: str, msg: EmailMessageMetadata
+    ) -> None:
+        """Mark open proposals from older versions of an email STALE and expire their previews."""
+        cur = await conn.execute(
+            """
+            SELECT id FROM coordinator_proposals
+            WHERE source_id = ? AND source_item_id = ? AND source_item_version != ?
+              AND status IN ('ACTIVE', 'NEEDS_CLOUD_CONSENT')
+            """,
+            (source_id, msg.message_id, msg.version_etag),
+        )
+        for row in await cur.fetchall():
+            proposal_id = str(row["id"])
+            await conn.execute(
+                """
+                UPDATE coordinator_proposals
+                SET status = 'STALE', stale_reason = 'superseded_version'
+                WHERE id = ?
+                """,
+                (proposal_id,),
+            )
+            await self._expire_undecided_consents(conn, proposal_id)
+
+    async def record_sync_transition_audit(
+        self,
+        *,
+        source_id: str,
+        phase: str,
+        outcome: str,
+        error_category: str | None = None,
+        attempt: int | None = None,
+        run_id: str | None = None,
+    ) -> None:
+        """Append a strictly content-free SYNC_TRANSITION audit event (FR-013, C7)."""
+        sess = await self.get_or_create_coordinator_session()
+        resolved_run_id = run_id
+        if resolved_run_id is None:
+            cur = await self._conn.execute(
+                """
+                SELECT id FROM runs
+                WHERE session_id = ? AND user_prompt = 'coordinator:sync_transitions'
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (sess.id,),
+            )
+            row = await cur.fetchone()
+            if row is not None:
+                resolved_run_id = str(row["id"])
+            else:
+                audit_run = await self.create_run(
+                    session_id=sess.id,
+                    user_prompt="coordinator:sync_transitions",
+                    budget_microusd=0,
+                    max_steps=1,
+                    trigger="coordinator",
+                )
+                await self.save_run_state(
+                    audit_run.id,
+                    status=RunStatus.COMPLETED,
+                    final_response="coordinator:sync_transitions",
+                )
+                resolved_run_id = audit_run.id
+
+        payload: dict[str, Any] = {
+            "source_id": source_id,
+            "phase": phase,
+            "outcome": outcome,
+        }
+        if error_category is not None:
+            payload["error_category"] = error_category
+        if attempt is not None:
+            payload["attempt"] = attempt
+        await self.append_audit_event(
+            run_id=resolved_run_id,
+            session_id=sess.id,
+            step_num=0,
+            event_type=AuditEventType.SYNC_TRANSITION,
+            payload=payload,
+        )
 
     async def recover_abandoned_sources(self) -> int:
         """On startup, reset crashed SYNCING/dirty sources (not in backoff) for immediate sync."""
@@ -2313,7 +2442,7 @@ class Repository:
             if (
                 latest_row is not None
                 and str(latest_row["item_version"]) != work_item.item_version
-                and effective_status == ProposalStatus.ACTIVE
+                and effective_status in _OPEN_PROPOSAL_STATUSES
             ):
                 effective_status = ProposalStatus.STALE
                 effective_stale_reason = "superseded_version"
@@ -2396,7 +2525,7 @@ class Repository:
             )
 
             # The calendar or rules may have changed while the local model was running
-            if effective_status == ProposalStatus.ACTIVE:
+            if effective_status in _OPEN_PROPOSAL_STATUSES:
                 profile = await self.get_availability_profile()
                 current_hash = compute_calendar_snapshot_hash(await self.list_coordinator_events())
                 if (
@@ -2448,6 +2577,60 @@ class Repository:
         row = await cur.fetchone()
         return self._row_to_proposal(row) if row is not None else None
 
+    async def _current_stale_reason(
+        self,
+        prop: MeetingProposalRecord,
+        *,
+        now_dt: datetime,
+        profile: AvailabilityProfile,
+        sources_fresh: bool,
+        snapshot_hash: str,
+    ) -> str | None:
+        """Return why an open proposal can no longer be relied on, or None if it still can."""
+        if prop.status not in _OPEN_PROPOSAL_STATUSES:
+            return None
+        if await self._is_superseded(prop):
+            return "superseded_version"
+        if prop.status == ProposalStatus.ACTIVE:
+            passed = _has_started(prop.suggested_start_utc, now_dt)
+        else:
+            passed = all(_has_started(a.start_utc, now_dt) for a in prop.alternatives)
+        if passed:
+            return "suggested_time_passed"
+        if not profile.configured or prop.availability_updated_at != profile.updated_at:
+            return "rules_updated"
+        if not sources_fresh:
+            return "source_stale"
+        if prop.calendar_snapshot_hash != snapshot_hash:
+            return "calendar_changed"
+        return None
+
+    async def cloud_release_blocker(self, proposal_id: str) -> str | None:
+        """Return why this proposal must not be sent to the cloud right now, or None.
+
+        A routine sync in progress is allowed as long as the last successful one is recent.
+        """
+        prop = await self.get_proposal(proposal_id)
+        if prop is None:
+            return "proposal_missing"
+        if prop.status == ProposalStatus.STALE:
+            return prop.stale_reason or "stale"
+        now_dt = self._clock().astimezone(UTC)
+        calendars = await self.list_coordinator_sources(kind=SourceKind.CALENDAR)
+
+        def is_current(src: CoordinatorSourceRecord) -> bool:
+            if src.status == SourceStatus.SYNCING and src.consecutive_failures == 0:
+                src = src.model_copy(update={"status": SourceStatus.FRESH})
+            return self.source_to_view(src).is_fresh
+
+        return await self._current_stale_reason(
+            prop,
+            now_dt=now_dt,
+            profile=await self.get_availability_profile(),
+            sources_fresh=bool(calendars) and all(is_current(s) for s in calendars),
+            snapshot_hash=compute_calendar_snapshot_hash(await self.list_coordinator_events()),
+        )
+
     async def list_proposals_with_freshness_recheck(self) -> ProposalWorkspaceView:
         """Return proposals after rechecking live calendar, rules, and item-version freshness."""
         now_iso = self.now_iso()
@@ -2463,48 +2646,52 @@ class Repository:
         sources_fresh = len(cal_sources) > 0 and len(stale_sources) == 0
 
         cur = await self._conn.execute(
-            "SELECT * FROM coordinator_proposals ORDER BY updated_at DESC LIMIT 50"
+            """
+            SELECT * FROM coordinator_proposals
+            ORDER BY status NOT IN ('ACTIVE', 'NEEDS_CLOUD_CONSENT'), updated_at DESC
+            LIMIT 50
+            """
         )
         rows = await cur.fetchall()
         proposals = [self._row_to_proposal(r) for r in rows]
 
+        now_dt = datetime.fromisoformat(now_iso)
         checked: list[MeetingProposalRecord] = []
         for prop in proposals:
-            if prop.status == ProposalStatus.ACTIVE:
-                stale_reason: str | None = None
-                latest_ver = await self.get_latest_work_item_version(
-                    source_id=prop.source_id, item_id=prop.source_item_id
+            reason = await self._current_stale_reason(
+                prop,
+                now_dt=now_dt,
+                profile=profile,
+                sources_fresh=sources_fresh,
+                snapshot_hash=current_hash,
+            )
+            updates: dict[str, Any] = {
+                "alternatives": [
+                    a for a in prop.alternatives if not _has_started(a.start_utc, now_dt)
+                ]
+            }
+            if reason is not None:
+                updates |= {"status": ProposalStatus.STALE, "stale_reason": reason}
+                # Display-only cases: a stale source may recover unchanged, and an undecided
+                # proposal whose options passed must stay open so a calendar change requeues it.
+                display_only = reason == "source_stale" or (
+                    reason == "suggested_time_passed"
+                    and prop.status == ProposalStatus.NEEDS_CLOUD_CONSENT
                 )
-                if latest_ver is not None and latest_ver != prop.source_item_version:
-                    stale_reason = "superseded_version"
-                elif not profile.configured or prop.availability_updated_at != profile.updated_at:
-                    stale_reason = "rules_updated"
-                elif not sources_fresh:
-                    stale_reason = "source_stale"
-                elif prop.calendar_snapshot_hash != current_hash:
-                    stale_reason = "calendar_changed"
-
-                if stale_reason is not None:
-                    # A refreshing/stale source is temporary: show STALE now, but let the
-                    # proposal recover if the next sync finds nothing changed.
-                    if stale_reason != "source_stale":
-                        async with self._db.transaction() as conn:
-                            await conn.execute(
-                                """
-                                UPDATE coordinator_proposals
-                                SET status = 'STALE', stale_reason = ?, updated_at = ?
-                                WHERE id = ?
-                                """,
-                                (stale_reason, now_iso, prop.id),
-                            )
-                    prop = prop.model_copy(
-                        update={
-                            "status": ProposalStatus.STALE,
-                            "stale_reason": stale_reason,
-                            "updated_at": now_iso,
-                        }
-                    )
-            checked.append(prop)
+                if not display_only:
+                    async with self._db.transaction() as conn:
+                        await conn.execute(
+                            """
+                            UPDATE coordinator_proposals SET status = 'STALE', stale_reason = ?
+                            WHERE id = ?
+                            """,
+                            (reason, prop.id),
+                        )
+                        await self._expire_undecided_consents(conn, prop.id)
+            checked.append(prop.model_copy(update=updates))
+        # Usable suggestions first, newest first within each group
+        checked.sort(key=lambda p: p.updated_at, reverse=True)
+        checked.sort(key=lambda p: _PROPOSAL_DISPLAY_ORDER[p.status])
 
         return ProposalWorkspaceView(
             availability_configured=profile.configured,
@@ -2552,7 +2739,7 @@ class Repository:
                 await conn.execute(
                     """
                     UPDATE coordinator_proposals SET calendar_snapshot_hash = ?
-                    WHERE status = 'ACTIVE' AND calendar_snapshot_hash = ?
+                    WHERE status IN ('ACTIVE', 'NEEDS_CLOUD_CONSENT') AND calendar_snapshot_hash = ?
                     """,
                     (hash_after, hash_before),
                 )

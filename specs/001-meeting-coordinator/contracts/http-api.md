@@ -40,7 +40,7 @@ Returns the current availability profile. If unconfigured, returns `configured: 
 ```
 
 ### `PUT /api/coordinator/availability`
-Validates and atomically saves the availability profile, then rechecks all `ACTIVE` proposals against the new rules (marking newly invalid ones `STALE` with `stale_reason = "rules_updated"`). Proposals whose slot still fits stay `ACTIVE`. Invalidated ones are queued for a new suggestion, as are proposals the availability gate had blocked once it can offer slots again. Calendar changes follow the same rule with `calendar_changed`.
+Validates and atomically saves the availability profile, then rechecks all `ACTIVE` proposals against the new rules (marking newly invalid ones `STALE` with `stale_reason = "rules_updated"`). Proposals whose slot still fits stay `ACTIVE`. Invalidated ones are queued for a new suggestion, as are proposals the availability gate had blocked once it can offer slots again. Calendar changes follow the same rule with `calendar_changed`. The recheck also covers `NEEDS_CLOUD_CONSENT`: alternatives that no longer fit are dropped, and any undecided cloud preview listing one is expired. A suggestion whose start time has passed becomes `STALE` with `suggested_time_passed`.
 
 **Validation Rules (`422` on failure)**:
 - `timezone`: must be a valid IANA zone accepted by `zoneinfo.ZoneInfo`.
@@ -71,8 +71,11 @@ Connects a verified local stdio MCP source after explicit user confirmation (`di
 ### `POST /api/coordinator/sources/{source_id}/sync`
 Requests a manual sync hint for `source_id` through the single `SyncWorker` coalescing entry point (C1 / HINT1). Returns `202 Accepted` with current source status (`SYNCING` or `dirty: true`).
 
+### `POST /api/coordinator/sources/{source_id}/review-tools`
+For a source in `DISABLED_FOR_REVIEW` (`409` otherwise), starts the already-accepted server and returns the live contract of each required tool: `name`, `schema_sha256`, `changed`, `input_schema`. Pins nothing and calls no data tool. An optional `secret_token` is used for this check only and is not stored.
+
 ### `POST /api/coordinator/sources/{source_id}/reconnect`
-Re-enables a source in `AUTH_ERROR` or `DISABLED_FOR_REVIEW` after the user re-reviews the pinned disclosure/tool schemas or updates credentials. Returns `200 OK` with updated source status.
+Re-enables a source in `AUTH_ERROR` or `DISABLED_FOR_REVIEW` after the user re-reviews the pinned disclosure/tool schemas or updates credentials. `allowed_tools`, when sent, must contain the reviewed hashes of every required tool (`422` otherwise); anything else in it is ignored. Returns `200 OK` with updated source status.
 
 ### `DELETE /api/coordinator/sources/{source_id}`
 Disconnects and stops the source's MCP subprocess, removes Keychain secrets owned by AgentO for that source, and purges its cached events and transient work items atomically.
@@ -82,7 +85,7 @@ Disconnects and stops the source's MCP subprocess, removes Keychain secrets owne
 ## 3. Meeting Proposals Workspace (T3 / DUI1 / C4)
 
 ### `GET /api/coordinator/proposals`
-Lists coordinator proposals. Before returning, rechecks each `ACTIVE` proposal's freshness against:
+Lists coordinator proposals, usable ones first (`ACTIVE`, then `NEEDS_CLOUD_CONSENT`, then the rest), newest first within each group. Before returning, rechecks each `ACTIVE` and `NEEDS_CLOUD_CONSENT` proposal's freshness against:
 1. Current availability rules (`availability_updated_at`),
 2. Selected calendar sync completeness, `dirty` flag, and `max_staleness_seconds`,
 3. Latest committed `source_item_version` and current `calendar_snapshot_hash`.
@@ -138,6 +141,7 @@ Any invalidated proposal is returned with `status: "STALE"` and explicit `stale_
 Builds one immutable `PreparedCloudRequest` using the cheapest configured cloud tier with verified pricing, computes local input-token upper bound and explicit `maxOutputTokens`, checks remaining run + daily budget (from `egress_ledger`), persists a `PREPARED` `cloud_consents` row with `expires_at = created_at + 15m`, and returns the exact preview.
 
 - Returns `422 Unprocessable Entity` if candidate request is nil/empty.
+- Returns `409 Conflict` if the proposal is not current: stale, from an older email version, all options passed, or a calendar is disconnected or out of date. Approval repeats this check before any dispatch.
 - Returns `409 Conflict` if no configured cloud tier, pricing is unverified/unknown, token bound cannot be verified, or quote exceeds remaining run/daily budget (zero outbound calls).
 
 **Response `201 Created`**:

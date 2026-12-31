@@ -122,6 +122,9 @@ async def test_comparative_evaluation_tracks_task_accuracy_separately_from_verif
         assert summary.by_route_mode["routed_local"]["total_cost_microusd"] == 0
         assert summary.by_route_mode["system2_only"]["accuracy"] == 1.0
         assert summary.by_route_mode["approved_cloud"]["accuracy"] == 1.0
+        # T074: approved_cloud computes cost from usage & verified pricing (not hardcoded 120)
+        # 3 model-evaluated fixtures x ceil((40*100_000 + 20*400_000) / 1_000_000) = 3 * 12 = 36
+        assert summary.by_route_mode["approved_cloud"]["total_cost_microusd"] == 36
 
         # Zero raw email text stored in task_outcomes table
         cur = await container.db.conn.execute("SELECT * FROM task_outcomes")

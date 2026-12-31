@@ -879,8 +879,14 @@
         const partialBanner = unhealthy.length > 0 && unhealthy.length < sources.length
           ? `<div class="coord-error" role="status">Partial coverage: ${escapeHtml(unhealthy.map(s => s.display_name).join(", "))} unavailable or stale; unaffected sources remain active.</div>`
           : "";
-        box.innerHTML = partialBanner + sources.map(s => `
-          <div class="coord-source-row" data-source-id="${escapeHtml(s.id)}">
+        box.innerHTML = partialBanner + sources.map(s => {
+          const needsReconnect = s.status === "AUTH_ERROR" || s.status === "DISABLED_FOR_REVIEW";
+          const reconnectLabel = s.status === "DISABLED_FOR_REVIEW" ? "Review & Reconnect" : "Reconnect";
+          const actionButtons = needsReconnect
+            ? `<button class="primary" type="button" data-action="reconnect" onclick="openReconnectSource('${escapeHtml(s.id)}', '${escapeHtml(s.status)}')">${reconnectLabel}</button>`
+            : `<button class="secondary" type="button" data-action="sync" onclick="triggerManualSync('${escapeHtml(s.id)}')">Sync Now</button>`;
+          return `
+          <div class="coord-source-row" data-source-id="${escapeHtml(s.id)}" data-source-status="${escapeHtml(s.status)}">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
               <strong>${escapeHtml(s.display_name)} (${escapeHtml(s.kind)})</strong>
               ${sourceStatusBadge(s)}
@@ -894,10 +900,13 @@
               ${s.last_error_category ? ` · Error: <span style="color:var(--red)">${escapeHtml(s.last_error_category)}</span>` : ""}
             </div>
             <div class="coord-controls">
+              ${actionButtons}
               <button class="secondary" type="button" onclick="disconnectSource('${escapeHtml(s.id)}')">Disconnect</button>
             </div>
+            <div id="reconnectBox-${escapeHtml(s.id)}" style="display:none;margin-top:10px"></div>
           </div>
-        `).join("");
+        `;
+        }).join("");
         announcePolite(`Loaded ${sources.length} read-only MCP source status records.`);
       } catch (e) {
         if (e && e.status === 401) return;
@@ -905,6 +914,104 @@
         announceAlert("Unable to load MCP source status.");
       }
     }
+
+    window.triggerManualSync = async function(sourceId) {
+      try {
+        await api(`/api/coordinator/sources/${encodeURIComponent(sourceId)}/sync`, { method: "POST" });
+        announcePolite("Sync requested for source.");
+        await loadCoordinatorSources();
+        for (let i = 0; i < 12; i++) {
+          await new Promise(resolve => setTimeout(resolve, 250));
+          const sources = await api("/api/coordinator/sources");
+          const current = sources.find(s => s.id === sourceId);
+          if (!current || (current.status !== "SYNCING" && !current.dirty)) {
+            break;
+          }
+        }
+        await loadCoordinatorSources();
+        await loadCoordinatorProposals();
+      } catch (e) {
+        handleUiError(e);
+      }
+    };
+
+    window.openReconnectSource = async function(sourceId, status) {
+      const box = document.getElementById(`reconnectBox-${sourceId}`);
+      if (!box) return;
+      box.style.display = "block";
+      const reasonText = status === "DISABLED_FOR_REVIEW"
+        ? "This source was disabled because its advertised tool schema changed. Review the new tool contract below, then accept it to reconnect."
+        : "Authentication failed for this source. Provide a refreshed secret token (stored in Keychain) and confirm disclosure to reconnect.";
+      box.innerHTML = `
+        <div class="coord-disclosure">
+          <p>${escapeHtml(reasonText)}</p>
+          <div style="display:grid;gap:8px;margin-top:8px">
+            <label>Updated Secret Token (optional, stored in Keychain)
+              <input id="reconnectSecret-${escapeHtml(sourceId)}" type="password" placeholder="Paste refreshed secret token if needed" autocomplete="off" />
+            </label>
+          </div>
+          <div id="reconnectTools-${escapeHtml(sourceId)}" role="status"></div>
+          <div class="coord-controls">
+            <button class="primary" id="confirmReconnectBtn-${escapeHtml(sourceId)}" type="button">Accept Disclosure &amp; Reconnect</button>
+            <button class="secondary" type="button" onclick="document.getElementById('reconnectBox-${escapeHtml(sourceId)}').style.display='none'">Cancel</button>
+          </div>
+          <div id="reconnectErr-${escapeHtml(sourceId)}" class="coord-error" role="alert" style="display:none"></div>
+        </div>
+      `;
+      const btn = document.getElementById(`confirmReconnectBtn-${sourceId}`);
+      let reviewedTools = null;
+      if (status === "DISABLED_FOR_REVIEW") {
+        // Accepting pins exactly the contract shown here, never whatever the server has later
+        const toolsEl = document.getElementById(`reconnectTools-${sourceId}`);
+        const loadReview = async () => {
+          btn.disabled = true;
+          toolsEl.innerHTML = `<p class="muted">Reading the current tool contract...</p>`;
+          try {
+            const secretVal = document.getElementById(`reconnectSecret-${sourceId}`).value.trim();
+            const tools = await api(`/api/coordinator/sources/${encodeURIComponent(sourceId)}/review-tools`, {
+              method: "POST",
+              body: JSON.stringify(secretVal ? { secret_token: secretVal } : {}),
+            });
+            reviewedTools = Object.fromEntries(tools.map(t => [t.name, t.schema_sha256]));
+            toolsEl.innerHTML = tools.map(t => `
+              <p><strong>${escapeHtml(t.name)}</strong> <span class="pill ${t.changed ? "warn" : "local"}">${t.changed ? "Changed" : "Unchanged"}</span></p>
+              <pre>${escapeHtml(JSON.stringify(t.input_schema, null, 2))}</pre>
+            `).join("");
+            btn.disabled = false;
+          } catch (err) {
+            toolsEl.innerHTML = `
+              <div class="coord-error" role="alert">Could not read the tool contract: ${escapeHtml(err.message)} If the secret expired, paste a new one above and try again.</div>
+              <button class="secondary" type="button" data-action="retry-review">Try Again</button>
+            `;
+            toolsEl.querySelector("[data-action='retry-review']").onclick = loadReview;
+          }
+        };
+        await loadReview();
+      }
+      btn.onclick = async () => {
+        btn.disabled = true;
+        const errEl = document.getElementById(`reconnectErr-${sourceId}`);
+        errEl.style.display = "none";
+        try {
+          const payload = { disclosure_accepted: true };
+          const secretVal = document.getElementById(`reconnectSecret-${sourceId}`).value.trim();
+          if (secretVal) payload.secret_token = secretVal;
+          if (reviewedTools) payload.allowed_tools = reviewedTools;
+          await api(`/api/coordinator/sources/${encodeURIComponent(sourceId)}/reconnect`, {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          announcePolite("Source reconnected.");
+          await loadCoordinatorSources();
+          await loadCoordinatorProposals();
+        } catch (err) {
+          btn.disabled = false;
+          errEl.style.display = "block";
+          errEl.textContent = "Reconnect failed: " + err.message;
+          announceAlert("Source reconnect failed.");
+        }
+      };
+    };
 
     window.disconnectSource = async function(sourceId) {
       try {
@@ -1077,6 +1184,18 @@
     });
 
     // ── Proposal-First Coordinator Workspace (US3 / D7 / D27) ────────────────
+    let selectedProposalId = null;
+
+    function staleExplanation(reason) {
+      return {
+        suggested_time_passed: "the suggested time has already passed.",
+        superseded_version: "this email was updated, so this suggestion was replaced.",
+        source_stale: "a calendar is out of date or disconnected. Sync or reconnect it to check this time again.",
+        calendar_changed: "your calendar changed and this time no longer fits. A new time is being worked out.",
+        rules_updated: "your availability rules changed and this time no longer fits. A new time is being worked out.",
+      }[reason] || "refresh sync before acting on this suggestion.";
+    }
+
     async function loadCoordinatorProposals() {
       const container = document.getElementById("proposalWorkspaceState");
       const freshBadge = document.getElementById("proposalFreshnessBadge");
@@ -1112,9 +1231,20 @@
           return;
         }
 
-        const primary = ws.proposals[0];
+        // The server lists usable suggestions first; keep the user's own choice while it exists
+        const primary = ws.proposals.find(p => p.id === selectedProposalId) || ws.proposals[0];
+        const others = ws.proposals.filter(p => p.id !== primary.id && p.stale_reason !== "superseded_version");
+        const othersBlock = others.length === 0 ? "" : `
+          <h4>Other suggestions (${others.length})</h4>
+          <ul id="otherProposals">${others.map(p => `
+            <li style="margin:8px 0">
+              <span class="pill ${p.status === "ACTIVE" ? "local" : "warn"}">${escapeHtml(p.status)}</span>
+              ${p.suggested_start_utc ? `<code>${escapeHtml(p.suggested_start_utc)}</code>` : "No time selected"}
+              <button class="secondary" type="button" data-select-proposal="${escapeHtml(p.id)}">View</button>
+            </li>`).join("")}
+          </ul>`;
         const staleBanner = primary.status === "STALE"
-          ? `<div class="coord-error" role="alert">Stale proposal (${escapeHtml(primary.stale_reason || "calendar changed")}): refresh sync before acting on this suggestion.</div>`
+          ? `<div class="coord-error" role="alert">Stale proposal: ${escapeHtml(staleExplanation(primary.stale_reason))}</div>`
           : primary.status === "INCOMPLETE"
           ? `<div class="coord-error" role="status">Incomplete suggestion (${escapeHtml(primary.stale_reason || "local extraction incomplete")}): no cloud call was made automatically.</div>`
           : "";
@@ -1164,7 +1294,14 @@
             <ul>${altItems}</ul>
             ${cloudActionBlock}
           </div>
+          ${othersBlock}
         `;
+        container.querySelectorAll("[data-select-proposal]").forEach(b => {
+          b.onclick = () => {
+            selectedProposalId = b.dataset.selectProposal;
+            loadCoordinatorProposals();
+          };
+        });
         if (typeof bindCloudPreviewControls === "function") {
           bindCloudPreviewControls(primary.id);
         }
@@ -1178,7 +1315,41 @@
 
     // ── Inline One-Use Cloud Release Preview & Consent (US4 / D8 / D14) ──────
     let activeCloudPreview = null;
+    let activeCloudDeadlineMs = 0;
+    let cloudExpiryTimer = null;
     let cloudDecisionInFlight = false;
+
+    function clearCloudExpiryTimer() {
+      if (cloudExpiryTimer !== null) {
+        clearInterval(cloudExpiryTimer);
+        cloudExpiryTimer = null;
+      }
+    }
+
+    function formatCountdown(ms) {
+      const totalSec = Math.max(0, Math.ceil(ms / 1000));
+      const mins = String(Math.floor(totalSec / 60)).padStart(2, "0");
+      const secs = String(totalSec % 60).padStart(2, "0");
+      return `${mins}:${secs} remaining`;
+    }
+
+    function expireCloudPreviewUi(box, proposalId) {
+      clearCloudExpiryTimer();
+      activeCloudPreview = null;
+      activeCloudDeadlineMs = 0;
+      const approveBtn = document.getElementById("approveCloudConsentBtn");
+      const denyBtn = document.getElementById("denyCloudConsentBtn");
+      if (approveBtn) approveBtn.disabled = true;
+      if (denyBtn) denyBtn.disabled = true;
+      if (box) {
+        const refreshHtml = proposalId
+          ? `<div class="coord-controls"><button class="primary" id="prepareCloudPreviewBtn" type="button" data-proposal-id="${escapeHtml(proposalId)}">Prepare Fresh Preview</button></div>`
+          : "";
+        box.innerHTML = `<div class="coord-error" role="alert">Cloud preview expired (15-minute limit reached, zero egress); prepare a fresh preview before approving.</div>${refreshHtml}`;
+        if (proposalId) bindCloudPreviewControls(proposalId);
+      }
+      announceAlert("Cloud release preview expired.");
+    }
 
     function bindCloudPreviewControls(proposalId) {
       const btn = document.getElementById("prepareCloudPreviewBtn");
@@ -1186,6 +1357,7 @@
       btn.onclick = async () => {
         const box = document.getElementById("cloudPreviewContainer");
         if (!box) return;
+        clearCloudExpiryTimer();
         box.innerHTML = `<p class="muted">Preparing exact outbound payload and verified cost quote...</p>`;
         try {
           const prev = await api(`/api/coordinator/proposals/${encodeURIComponent(proposalId)}/cloud-preview`, {
@@ -1193,8 +1365,10 @@
             body: JSON.stringify({}),
           });
           activeCloudPreview = prev;
+          const ttlMs = Math.max(0, Date.parse(prev.expires_at) - Date.parse(prev.created_at));
+          activeCloudDeadlineMs = Math.min(Date.parse(prev.expires_at), Date.now() + ttlMs);
           cloudDecisionInFlight = false;
-          renderCloudPreview(box, prev);
+          renderCloudPreview(box, prev, proposalId);
         } catch (err) {
           box.innerHTML = `<div class="coord-error" role="alert">Cloud preview unavailable (zero egress): ${escapeHtml(err.message)}</div>`;
           announceAlert("Cloud release preview unavailable.");
@@ -1202,12 +1376,18 @@
       };
     }
 
-    function renderCloudPreview(box, prev) {
+    function renderCloudPreview(box, prev, proposalId) {
+      clearCloudExpiryTimer();
+      const initialRemaining = Math.max(0, activeCloudDeadlineMs - Date.now());
+      if (initialRemaining <= 0) {
+        expireCloudPreviewUi(box, proposalId);
+        return;
+      }
       box.innerHTML = `
         <div class="coord-disclosure" data-consent-id="${escapeHtml(prev.consent_id)}">
           <p><strong>Provider / Model:</strong> <code>${escapeHtml(prev.provider)}</code> / <code>${escapeHtml(prev.model_id)}</code></p>
           <p><strong>Max Direct Charge:</strong> <code>${fmtUsd(prev.quoted_max_microusd)}</code> (<code>${escapeHtml(prev.price_version)}</code> · cap ${prev.max_output_tokens} out tokens)</p>
-          <p><strong>One-Use Expiry (15 min):</strong> <code>${escapeHtml(prev.expires_at)}</code> · SHA-256: <code>${escapeHtml(prev.payload_sha256.slice(0, 16))}...</code></p>
+          <p><strong>One-Use Expiry (15 min):</strong> <code>${escapeHtml(prev.expires_at)}</code> · <span id="cloudExpiryCountdown" class="pill warn">${escapeHtml(formatCountdown(initialRemaining))}</span> · SHA-256: <code>${escapeHtml(prev.payload_sha256.slice(0, 16))}...</code></p>
           <p class="muted">Approving dispatches this exact payload once; your session remains permanently <code>LOCAL_ONLY</code>.</p>
           <pre id="cloudExactPayloadPre">${escapeHtml(prev.exact_payload_json)}</pre>
           <div class="coord-controls">
@@ -1218,9 +1398,28 @@
         </div>
       `;
 
+      cloudExpiryTimer = setInterval(() => {
+        if (!activeCloudPreview || activeCloudPreview.consent_id !== prev.consent_id) {
+          clearCloudExpiryTimer();
+          return;
+        }
+        const rem = activeCloudDeadlineMs - Date.now();
+        if (rem <= 0) {
+          expireCloudPreviewUi(box, proposalId);
+          return;
+        }
+        const cd = document.getElementById("cloudExpiryCountdown");
+        if (cd) cd.textContent = formatCountdown(rem);
+      }, 1000);
+
       async function submitDecision(decision) {
         if (cloudDecisionInFlight) return;
+        if (decision === "APPROVE" && activeCloudDeadlineMs > 0 && Date.now() >= activeCloudDeadlineMs) {
+          expireCloudPreviewUi(box, proposalId);
+          return;
+        }
         cloudDecisionInFlight = true;
+        clearCloudExpiryTimer();
         const approveBtn = document.getElementById("approveCloudConsentBtn");
         const denyBtn = document.getElementById("denyCloudConsentBtn");
         if (approveBtn) approveBtn.disabled = true;
@@ -1238,6 +1437,7 @@
             }),
           });
           activeCloudPreview = null;
+          activeCloudDeadlineMs = 0;
           if (res.dispatch_state === "UNKNOWN") {
             outEl.innerHTML = `<div class="coord-error" role="alert"><strong>UNKNOWN delivery:</strong> ${escapeHtml(res.warning || "Request may have been delivered and billed; not retried automatically.")}</div>`;
             announceAlert("Cloud dispatch outcome unknown.");
@@ -1264,12 +1464,9 @@
 
     // Prevent stale preview dispatch on browser back/pageshow navigation (T10)
     window.addEventListener("pageshow", (ev) => {
-      if (activeCloudPreview && (ev.persisted || Date.now() > Date.parse(activeCloudPreview.expires_at))) {
-        activeCloudPreview = null;
+      if (activeCloudPreview && (ev.persisted || Date.now() > activeCloudDeadlineMs)) {
         const box = document.getElementById("cloudPreviewContainer");
-        if (box) {
-          box.innerHTML = `<div class="coord-error" role="alert">Cloud preview expired; prepare a fresh preview before approving.</div>`;
-        }
+        expireCloudPreviewUi(box, null);
       }
     });
 

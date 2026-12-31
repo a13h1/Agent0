@@ -28,6 +28,7 @@ from agento.providers.base import CloudLLMProvider, LLMProvider
 from agento.providers.egress_gate import CloudEgressGate
 from agento.providers.gemini import GeminiProvider
 from agento.providers.openai_compat import LocalOpenAICompatProvider
+from agento.providers.system_one import SystemOneLocalProvider
 from agento.router.policy import HybridRouter
 from agento.storage.db import Database
 from agento.storage.lock import DataDirectoryLock
@@ -69,6 +70,7 @@ class AppContainer:
         self.secret_store: SecretStore = secret_store or MacOSKeychainSecretStore()
         self.mcp_manager = McpClientManager()
         self._mcp_client_lock = asyncio.Lock()
+        self.source_connect_lock = asyncio.Lock()
         self._initial_sync_hook = initial_sync_hook
 
         self.registry = ToolRegistry()
@@ -124,9 +126,20 @@ class AppContainer:
             model_id=settings.tier0_fast_model,
         )
 
+        self.system1_provider: LLMProvider | None = system1_provider
+        if (
+            self.system1_provider is None
+            and local_provider is None
+            and settings.tier0_system1_base_url.strip()
+        ):
+            self.system1_provider = SystemOneLocalProvider(
+                base_url=settings.tier0_system1_base_url,
+                timeout_seconds=settings.tier0_system1_timeout_seconds,
+            )
+
         self.local_cascade = LocalMeetingCascade(
             settings=settings,
-            system1_provider=system1_provider,
+            system1_provider=self.system1_provider,
             system2_provider=self.local_provider,
             repo=self.repo,
         )

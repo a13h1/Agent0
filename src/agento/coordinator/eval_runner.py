@@ -11,7 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, cast
 
-from agento.config import Settings
+from agento.config import ModelPricing, Settings
 from agento.coordinator.availability import (
     compute_available_slots,
     default_unconfigured_availability_profile,
@@ -30,7 +30,7 @@ from agento.domain.models import (
     TaskOutcomeSummary,
     WeekdayHours,
 )
-from agento.providers.base import LLMProvider
+from agento.providers.base import LLMProvider, calculate_cost_microusd
 from agento.storage.repository import Repository
 
 
@@ -214,7 +214,20 @@ async def run_comparative_evaluation(
                 )
                 tier_used = "T1_CHEAP"
                 escalated = True
-                cost_microusd = 120
+                if out.cost_microusd > 0:
+                    cost_microusd = out.cost_microusd
+                elif out.usage is not None:
+                    verified = settings.cheapest_verified_cloud_model()
+                    if verified is not None:
+                        _, vp = verified
+                        cost_microusd = calculate_cost_microusd(
+                            out.usage,
+                            ModelPricing(
+                                input_per_1m_microusd=vp.input_per_1m_microusd,
+                                cached_input_per_1m_microusd=vp.cached_input_per_1m_microusd,
+                                output_per_1m_microusd=vp.output_per_1m_microusd,
+                            ),
+                        )
                 actual_outcome = (
                     "PROPOSAL"
                     if out.status == "OK"

@@ -73,6 +73,7 @@ Expected baseline: zero ruff issues, zero pyright strict errors, and all existin
      uv run pytest tests/test_task_outcomes.py
      ```
    - Inspect recorded `task_outcomes` metrics (task accuracy, missed/unnecessary escalation rates, latency, peak unified memory, direct cost) before approving any automated routing threshold.
+   - System 1 handles no task class by default. Once results support one, enable it with, for example, `AGENTO_TIER0_SYSTEM1_VALIDATED_CLASSES='["clear"]'`.
 
 ---
 

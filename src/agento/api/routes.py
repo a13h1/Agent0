@@ -6,8 +6,9 @@ import json
 import secrets
 import uuid
 from collections.abc import AsyncIterator
+from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
@@ -52,7 +53,14 @@ from agento.domain.models import (
 )
 from agento.domain.security import Sensitivity
 from agento.mcp.adapters import build_disclosure_preview, select_required_tools
-from agento.mcp.client import inspect_stdio_server_tool_hashes
+from agento.mcp.client import (
+    compute_tool_schema_sha256,
+    inspect_stdio_server_tool_hashes,
+    inspect_stdio_server_tool_schemas,
+)
+
+if TYPE_CHECKING:
+    from agento.api.app import AppContainer
 
 STATIC_INDEX = Path(__file__).with_name("static") / "index.html"
 
@@ -118,6 +126,17 @@ class ReconnectSourceRequest(BaseModel):
     disclosure_accepted: bool = True
 
 
+class ReviewToolsRequest(BaseModel):
+    secret_token: str | None = Field(default=None, max_length=4096)
+
+
+class ToolReviewItem(BaseModel):
+    name: str
+    schema_sha256: str
+    changed: bool
+    input_schema: dict[str, Any]
+
+
 class UpdateAvailabilityRequest(BaseModel):
     timezone: str = Field(..., min_length=1, max_length=100)
     working_hours: dict[WeekdayKey, WeekdayHours]
@@ -151,6 +170,89 @@ def _set_auth_cookie(response: Response, auth_token: str) -> None:
         samesite="strict",
         secure=False,  # localhost HTTP
     )
+
+
+async def _register_source(container: AppContainer, body: ConnectSourceRequest) -> str:
+    """Validate, pin tools, store the secret, and save a new source. Returns its id."""
+    if body.source_id is not None:
+        existing = await container.repo.get_coordinator_source(body.source_id)
+        if existing is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Source '{body.source_id}' is already connected.",
+            )
+
+    try:
+        preview = build_disclosure_preview(
+            kind=body.kind,
+            display_name=body.display_name,
+            publisher=body.publisher,
+            server_version=body.server_version,
+            launch_command=body.launch_command,
+            read_only_scopes=body.read_only_scopes,
+            readable_data_summary=body.readable_data_summary,
+            token_storage_info=body.token_storage_info,
+            allowed_tools=body.allowed_tools,
+            pin_tools_on_connect=body.inspect_live_tools,
+        )
+    except McpBoundaryError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # C2: Latch coordinator session LOCAL_ONLY prior to first MCP connection
+    await container.latch_coordinator_taint()
+
+    # Pre-allocate source_id and persist/validate secret BEFORE launching the connector or
+    # exposing the DB row to SyncWorker (prevents secret-less sync races & invalid-secret exec).
+    source_id = body.source_id or f"src_{uuid.uuid4().hex[:16]}"
+    stored_secret = False
+    if body.secret_token:
+        try:
+            await container.secret_store.set_secret(
+                "agento.mcp", source_id, body.secret_token
+            )
+            stored_secret = True
+        except SecretStoreError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    # Disclosure accepted and validated: the server may now start so its tools can be pinned
+    tools = preview.allowed_tools
+    if not tools:
+        try:
+            live_tools = await inspect_stdio_server_tool_hashes(
+                launch_command=preview.launch_command,
+                extra_env=(
+                    {"MCP_SOURCE_SECRET": body.secret_token} if body.secret_token else None
+                ),
+            )
+            tools = select_required_tools(preview.kind, live_tools)
+        except McpBoundaryError as exc:
+            if stored_secret:
+                await container.secret_store.delete_secret("agento.mcp", source_id)
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    try:
+        rec = await container.repo.create_coordinator_source(
+            source_id=source_id,
+            kind=preview.kind,
+            display_name=preview.display_name,
+            publisher=preview.publisher,
+            server_version=preview.server_version,
+            launch_command=preview.launch_command,
+            read_only_scopes=preview.read_only_scopes,
+            readable_data_summary=preview.readable_data_summary,
+            token_storage_info=preview.token_storage_info,
+            allowed_tools=tools,
+            sync_mode=body.sync_mode,
+            reconcile_interval_seconds=body.reconcile_interval_seconds,
+            max_staleness_seconds=body.max_staleness_seconds,
+            max_page_bytes=body.max_page_bytes,
+            max_snapshot_bytes=body.max_snapshot_bytes,
+        )
+    except Exception:
+        if stored_secret:
+            await container.secret_store.delete_secret("agento.mcp", source_id)
+        raise
+    return rec.id
 
 
 def build_router() -> APIRouter:
@@ -414,87 +516,54 @@ def build_router() -> APIRouter:
                 status_code=422,
                 detail="SEC1 trust disclosure must be explicitly accepted before connecting.",
             )
-        if body.source_id is not None:
-            existing = await container.repo.get_coordinator_source(body.source_id)
-            if existing is not None:
-                raise HTTPException(
-                    status_code=409,
-                    detail=f"Source '{body.source_id}' is already connected.",
-                )
+        # Serialize so a duplicate request gets 409 instead of overwriting the first one's secret
+        async with container.source_connect_lock:
+            source_id = await _register_source(container, body)
 
+        connected = await container.run_initial_source_connect(source_id)
+        return container.repo.source_to_view(connected)
+
+    @router.post(
+        "/api/coordinator/sources/{source_id}/review-tools",
+        response_model=list[ToolReviewItem],
+    )
+    async def review_source_tools(
+        request: Request, source_id: str, body: ReviewToolsRequest | None = None
+    ) -> list[ToolReviewItem]:
+        """Show the changed tool contracts of a disabled source without pinning or calling them.
+
+        A refreshed secret may be supplied for this check; it is stored only on reconnect.
+        """
+        container = request.app.state.container
+        rec = await container.repo.get_coordinator_source(source_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Source not found: {source_id}")
+        if rec.status != SourceStatus.DISABLED_FOR_REVIEW:
+            raise HTTPException(status_code=409, detail="Source is not awaiting a tool review.")
+
+        await container.latch_coordinator_taint()
+        secret = body.secret_token if body is not None else None
+        if not secret:
+            secret = await container.secret_store.get_secret("agento.mcp", source_id)
         try:
-            preview = build_disclosure_preview(
-                kind=body.kind,
-                display_name=body.display_name,
-                publisher=body.publisher,
-                server_version=body.server_version,
-                launch_command=body.launch_command,
-                read_only_scopes=body.read_only_scopes,
-                readable_data_summary=body.readable_data_summary,
-                token_storage_info=body.token_storage_info,
-                allowed_tools=body.allowed_tools,
-                pin_tools_on_connect=body.inspect_live_tools,
+            schemas = await inspect_stdio_server_tool_schemas(
+                launch_command=rec.launch_command,
+                extra_env={"MCP_SOURCE_SECRET": secret} if secret else None,
+            )
+            hashes = select_required_tools(
+                rec.kind, {n: compute_tool_schema_sha256(s) for n, s in schemas.items()}
             )
         except McpBoundaryError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        # C2: Latch coordinator session LOCAL_ONLY prior to first MCP connection
-        await container.latch_coordinator_taint()
-
-        # Pre-allocate source_id and persist/validate secret BEFORE launching the connector or
-        # exposing the DB row to SyncWorker (prevents secret-less sync races & invalid-secret exec).
-        source_id = body.source_id or f"src_{uuid.uuid4().hex[:16]}"
-        stored_secret = False
-        if body.secret_token:
-            try:
-                await container.secret_store.set_secret(
-                    "agento.mcp", source_id, body.secret_token
-                )
-                stored_secret = True
-            except SecretStoreError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        # Disclosure accepted and validated: the server may now start so its tools can be pinned
-        tools = preview.allowed_tools
-        if not tools:
-            try:
-                live_tools = await inspect_stdio_server_tool_hashes(
-                    launch_command=preview.launch_command,
-                    extra_env=(
-                        {"MCP_SOURCE_SECRET": body.secret_token} if body.secret_token else None
-                    ),
-                )
-                tools = select_required_tools(preview.kind, live_tools)
-            except McpBoundaryError as exc:
-                if stored_secret:
-                    await container.secret_store.delete_secret("agento.mcp", source_id)
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        try:
-            rec = await container.repo.create_coordinator_source(
-                source_id=source_id,
-                kind=preview.kind,
-                display_name=preview.display_name,
-                publisher=preview.publisher,
-                server_version=preview.server_version,
-                launch_command=preview.launch_command,
-                read_only_scopes=preview.read_only_scopes,
-                readable_data_summary=preview.readable_data_summary,
-                token_storage_info=preview.token_storage_info,
-                allowed_tools=tools,
-                sync_mode=body.sync_mode,
-                reconcile_interval_seconds=body.reconcile_interval_seconds,
-                max_staleness_seconds=body.max_staleness_seconds,
-                max_page_bytes=body.max_page_bytes,
-                max_snapshot_bytes=body.max_snapshot_bytes,
+        return [
+            ToolReviewItem(
+                name=name,
+                schema_sha256=digest,
+                changed=rec.allowed_tools.get(name) != digest,
+                input_schema=schemas[name],
             )
-        except Exception:
-            if stored_secret:
-                await container.secret_store.delete_secret("agento.mcp", source_id)
-            raise
-
-        connected = await container.run_initial_source_connect(rec.id)
-        return container.repo.source_to_view(connected)
+            for name, digest in hashes.items()
+        ]
 
     @router.post(
         "/api/coordinator/sources/{source_id}/reconnect",
@@ -515,6 +584,13 @@ def build_router() -> APIRouter:
         if rec is None:
             raise HTTPException(status_code=404, detail=f"Source not found: {source_id}")
 
+        new_tools: dict[str, str] | None = None
+        if body.allowed_tools is not None:
+            try:
+                new_tools = select_required_tools(rec.kind, body.allowed_tools)
+            except McpBoundaryError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
         await container.sync_worker.cancel_source(source_id)
         await container.mcp_manager.close_source(source_id)
         if body.secret_token:
@@ -526,7 +602,7 @@ def build_router() -> APIRouter:
         await container.repo.update_coordinator_source_state(
             source_id,
             status=SourceStatus.CONNECTING,
-            allowed_tools=body.allowed_tools,
+            allowed_tools=new_tools,
             consecutive_failures=0,
             clear_error=True,
         )
@@ -609,12 +685,22 @@ def build_router() -> APIRouter:
         prop = await container.repo.get_proposal(proposal_id)
         if prop is None:
             raise HTTPException(status_code=404, detail=f"Proposal not found: {proposal_id}")
+        blocker = await container.repo.cloud_release_blocker(prop.id)
+        if blocker is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"This suggestion is not current ({blocker}); cloud help is unavailable.",
+            )
+        now = container.clock()
+        alternatives = [
+            a for a in prop.alternatives if datetime.fromisoformat(a.start_utc) >= now
+        ]
 
         excerpt = body.prompt_excerpt if body is not None else None
         if excerpt is None:
             # Build minimal structured scheduling excerpt from proposal rationale & alternatives
             alt_lines = "\n".join(
-                f"- {a.start_utc} to {a.end_utc} ({a.timezone})" for a in prop.alternatives
+                f"- {a.start_utc} to {a.end_utc} ({a.timezone})" for a in alternatives
             )
             excerpt = f"Proposal {prop.id} rationale: {prop.why_it_fits}\nOptions:\n{alt_lines}"
 

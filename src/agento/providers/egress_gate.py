@@ -332,6 +332,21 @@ class CloudEgressGate:
                 None,
             )
 
+        # The calendar, rules, or email may have changed since the preview was prepared.
+        # An expired preview skips this: the atomic step below reports expiry and scrubs it.
+        pending = await self._repo.get_cloud_consent(consent_id)
+        if (
+            pending is not None
+            and pending.status == CloudConsentStatus.PREPARED
+            and pending.proposal_id is not None
+            and self._repo.now_iso() <= pending.expires_at
+        ):
+            blocker = await self._repo.cloud_release_blocker(pending.proposal_id)
+            if blocker is not None:
+                raise CloudConsentError(
+                    f"This preview is out of date ({blocker}); prepare a fresh one."
+                )
+
         # Atomic check + consume + reserve + PREPARED -> DISPATCHING before any network I/O
         consent, egress, exact_body_json = (
             await self._repo.consume_consent_and_reserve_dispatch_atomic(

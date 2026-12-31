@@ -18,6 +18,7 @@ from agento.domain.models import (
     NormalizedCalendarEvent,
     NormalizedCalendarEventInput,
     SlotCandidate,
+    SoftConflict,
     SourceKind,
     SourceStatus,
     WeekdayHours,
@@ -341,6 +342,22 @@ def _overlaps_any(
     return any(start < b_end and b_start < end for b_start, b_end in intervals)
 
 
+def soft_conflicts_on_slot_day(
+    conflicts: list[SoftConflict], slot: SlotCandidate
+) -> list[SoftConflict]:
+    """Return soft conflicts on the slot's local day, the only ones relevant to explaining it."""
+    tz = ZoneInfo(slot.timezone)
+    day = datetime.fromisoformat(slot.start_utc).astimezone(tz).date()
+    day_start = datetime.combine(day, time.min, tzinfo=tz)
+    day_end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=tz)
+    return [
+        c
+        for c in conflicts
+        if datetime.fromisoformat(c.start_utc) < day_end
+        and day_start < datetime.fromisoformat(c.end_utc)
+    ]
+
+
 def is_slot_still_open(
     *,
     profile: AvailabilityProfile,
@@ -500,6 +517,26 @@ def compute_available_slots(
     blocking = _collect_blocking_intervals(events, validated)
 
     tz = ZoneInfo(validated.timezone)
+    soft_conflicts: list[SoftConflict] = []
+    for ev in events:
+        busy = classify_event_busy_interval(
+            ev, treat_tentative_as_busy=validated.treat_tentative_as_busy
+        )
+        if busy is not None and busy[2] and busy[0] < win_end and win_start < busy[1]:
+            local_s = busy[0].astimezone(tz)
+            local_e = busy[1].astimezone(tz)
+            soft_conflicts.append(
+                SoftConflict(
+                    start_utc=busy[0].isoformat(),
+                    end_utc=busy[1].isoformat(),
+                    label=(
+                        f"Soft conflict ({ev.calendar_id}): tentative/unanswered "
+                        f"{local_s.strftime('%Y-%m-%d %H:%M')}–{local_e.strftime('%H:%M')} "
+                        f"{validated.timezone}"
+                    ),
+                )
+            )
+
     local_start_date = win_start.astimezone(tz).date()
     local_end_date = win_end.astimezone(tz).date()
     slot_delta = timedelta(minutes=dur)
@@ -558,5 +595,6 @@ def compute_available_slots(
         blocked_reasons=[],
         affected_calendars=[],
         candidates=candidates,
+        soft_conflicts=soft_conflicts,
         calendar_snapshot_hash=snapshot_hash,
     )

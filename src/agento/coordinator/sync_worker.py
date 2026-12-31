@@ -80,6 +80,8 @@ class SyncWorker:
         self._wake_event = asyncio.Event()
         self._loop_task: asyncio.Task[None] | None = None
         self._active_tasks: dict[str, asyncio.Task[int]] = {}
+        # Includes tasks past their sync and now processing emails, so stop() can await them
+        self._running_tasks: set[asyncio.Task[int]] = set()
         self._followup_needed: set[str] = set()
         self._sync_count_by_source: dict[str, int] = {}
 
@@ -115,7 +117,7 @@ class SyncWorker:
             with contextlib.suppress(BaseException):
                 await self._loop_task
             self._loop_task = None
-        for task in list(self._active_tasks.values()):
+        for task in list(self._running_tasks):
             task.cancel()
             with contextlib.suppress(BaseException):
                 await task
@@ -143,6 +145,8 @@ class SyncWorker:
             name=f"sync-source-{source_id}",
         )
         self._active_tasks[source_id] = task
+        self._running_tasks.add(task)
+        task.add_done_callback(self._running_tasks.discard)
         self._wake_event.set()
         return True
 
@@ -304,6 +308,13 @@ class SyncWorker:
                 clear_cursor=True,
                 last_error_category="invalid_cursor_resync",
             )
+            await self._repo.record_sync_transition_audit(
+                source_id=source_id,
+                phase="sync",
+                outcome="resync",
+                error_category="invalid_cursor_resync",
+                attempt=attempt_num,
+            )
             try:
                 client = await self._client_factory(src)
                 changes = await self._execute_adapter_sync(
@@ -423,6 +434,13 @@ class SyncWorker:
                 consecutive_failures=attempt_num,
                 last_error_category="tool_schema_changed",
             )
+            await self._repo.record_sync_transition_audit(
+                source_id=src.id,
+                phase="sync",
+                outcome="disabled_for_review",
+                error_category="tool_schema_changed",
+                attempt=attempt_num,
+            )
             logger.warning(
                 "sync_transition source_id=%s phase=sync attempt=%d duration_ms=%d "
                 "outcome=disabled error_category=tool_schema_changed",
@@ -439,6 +457,13 @@ class SyncWorker:
                 status=SourceStatus.AUTH_ERROR,
                 consecutive_failures=attempt_num,
                 last_error_category="auth_error",
+            )
+            await self._repo.record_sync_transition_audit(
+                source_id=src.id,
+                phase="sync",
+                outcome="auth_halted",
+                error_category="auth_error",
+                attempt=attempt_num,
             )
             logger.warning(
                 "sync_transition source_id=%s phase=sync attempt=%d duration_ms=%d "
@@ -460,6 +485,13 @@ class SyncWorker:
                 consecutive_failures=attempt_num,
                 last_error_category="rate_limit_429",
                 next_due_at=next_due,
+            )
+            await self._repo.record_sync_transition_audit(
+                source_id=src.id,
+                phase="sync",
+                outcome="backoff",
+                error_category="rate_limit_429",
+                attempt=attempt_num,
             )
             logger.warning(
                 "sync_transition source_id=%s phase=sync attempt=%d duration_ms=%d "
@@ -486,6 +518,13 @@ class SyncWorker:
             consecutive_failures=attempt_num,
             last_error_category=error_cat,
             next_due_at=next_due,
+        )
+        await self._repo.record_sync_transition_audit(
+            source_id=src.id,
+            phase="sync",
+            outcome="stale",
+            error_category=error_cat,
+            attempt=attempt_num,
         )
         logger.warning(
             "sync_transition source_id=%s phase=sync attempt=%d duration_ms=%d "

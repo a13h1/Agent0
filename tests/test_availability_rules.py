@@ -393,3 +393,47 @@ def test_c4_incomplete_events_partial_coverage_and_unconfigured_rules_block_prop
     bad_prof = _configured_profile(tz="Mars/Olympus_Mons")
     with pytest.raises(InvalidAvailabilityError, match="Invalid IANA timezone"):
         validate_availability_profile(bad_prof)
+
+
+def test_compute_available_slots_populates_soft_conflicts_for_tentative_events() -> None:
+    """T072: Tentative/unanswered events populate AvailabilityGateResult.soft_conflicts."""
+    now = datetime(2027, 1, 5, 16, 0, tzinfo=UTC)
+    src = _fresh_calendar_source(
+        now_iso=now.isoformat(),
+        window_start="2027-01-05T15:00:00+00:00",
+        window_end="2027-01-07T00:00:00+00:00",
+    )
+    tentative_ev = normalize_calendar_event(
+        source_id="src_cal",
+        raw=NormalizedCalendarEventInput(
+            calendar_id="work_cal",
+            event_id="ev_tent_1",
+            start_utc="2027-01-05T18:00:00Z",
+            end_utc="2027-01-05T19:00:00Z",
+            event_timezone="America/Los_Angeles",
+            event_status="tentative",
+        ),
+        synced_at=now.isoformat(),
+    )
+    res_busy = compute_available_slots(
+        profile=_configured_profile(treat_tentative_as_busy=True),
+        sources=[src],
+        events=[tentative_ev],
+        now_utc=now,
+        window_start_utc=now,
+        window_end_utc=datetime(2027, 1, 6, 0, 0, tzinfo=UTC),
+    )
+    assert res_busy.reliable is True
+    assert len(res_busy.soft_conflicts) == 1
+    assert "Soft conflict (work_cal)" in res_busy.soft_conflicts[0].label
+
+    res_free = compute_available_slots(
+        profile=_configured_profile(treat_tentative_as_busy=False),
+        sources=[src],
+        events=[tentative_ev],
+        now_utc=now,
+        window_start_utc=now,
+        window_end_utc=datetime(2027, 1, 6, 0, 0, tzinfo=UTC),
+    )
+    assert res_free.reliable is True
+    assert res_free.soft_conflicts == []
