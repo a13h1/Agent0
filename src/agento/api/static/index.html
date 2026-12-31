@@ -963,19 +963,30 @@
       if (status === "DISABLED_FOR_REVIEW") {
         // Accepting pins exactly the contract shown here, never whatever the server has later
         const toolsEl = document.getElementById(`reconnectTools-${sourceId}`);
-        btn.disabled = true;
-        toolsEl.innerHTML = `<p class="muted">Reading the current tool contract...</p>`;
-        try {
-          const tools = await api(`/api/coordinator/sources/${encodeURIComponent(sourceId)}/review-tools`, { method: "POST" });
-          reviewedTools = Object.fromEntries(tools.map(t => [t.name, t.schema_sha256]));
-          toolsEl.innerHTML = tools.map(t => `
-            <p><strong>${escapeHtml(t.name)}</strong> <span class="pill ${t.changed ? "warn" : "local"}">${t.changed ? "Changed" : "Unchanged"}</span></p>
-            <pre>${escapeHtml(JSON.stringify(t.input_schema, null, 2))}</pre>
-          `).join("");
-          btn.disabled = false;
-        } catch (err) {
-          toolsEl.innerHTML = `<div class="coord-error" role="alert">Could not read the tool contract: ${escapeHtml(err.message)}</div>`;
-        }
+        const loadReview = async () => {
+          btn.disabled = true;
+          toolsEl.innerHTML = `<p class="muted">Reading the current tool contract...</p>`;
+          try {
+            const secretVal = document.getElementById(`reconnectSecret-${sourceId}`).value.trim();
+            const tools = await api(`/api/coordinator/sources/${encodeURIComponent(sourceId)}/review-tools`, {
+              method: "POST",
+              body: JSON.stringify(secretVal ? { secret_token: secretVal } : {}),
+            });
+            reviewedTools = Object.fromEntries(tools.map(t => [t.name, t.schema_sha256]));
+            toolsEl.innerHTML = tools.map(t => `
+              <p><strong>${escapeHtml(t.name)}</strong> <span class="pill ${t.changed ? "warn" : "local"}">${t.changed ? "Changed" : "Unchanged"}</span></p>
+              <pre>${escapeHtml(JSON.stringify(t.input_schema, null, 2))}</pre>
+            `).join("");
+            btn.disabled = false;
+          } catch (err) {
+            toolsEl.innerHTML = `
+              <div class="coord-error" role="alert">Could not read the tool contract: ${escapeHtml(err.message)} If the secret expired, paste a new one above and try again.</div>
+              <button class="secondary" type="button" data-action="retry-review">Try Again</button>
+            `;
+            toolsEl.querySelector("[data-action='retry-review']").onclick = loadReview;
+          }
+        };
+        await loadReview();
       }
       btn.onclick = async () => {
         btn.disabled = true;
@@ -1173,6 +1184,18 @@
     });
 
     // ── Proposal-First Coordinator Workspace (US3 / D7 / D27) ────────────────
+    let selectedProposalId = null;
+
+    function staleExplanation(reason) {
+      return {
+        suggested_time_passed: "the suggested time has already passed.",
+        superseded_version: "this email was updated, so this suggestion was replaced.",
+        source_stale: "a calendar is out of date or disconnected. Sync or reconnect it to check this time again.",
+        calendar_changed: "your calendar changed and this time no longer fits. A new time is being worked out.",
+        rules_updated: "your availability rules changed and this time no longer fits. A new time is being worked out.",
+      }[reason] || "refresh sync before acting on this suggestion.";
+    }
+
     async function loadCoordinatorProposals() {
       const container = document.getElementById("proposalWorkspaceState");
       const freshBadge = document.getElementById("proposalFreshnessBadge");
@@ -1208,9 +1231,20 @@
           return;
         }
 
-        const primary = ws.proposals[0];
+        // The server lists usable suggestions first; keep the user's own choice while it exists
+        const primary = ws.proposals.find(p => p.id === selectedProposalId) || ws.proposals[0];
+        const others = ws.proposals.filter(p => p.id !== primary.id && p.stale_reason !== "superseded_version");
+        const othersBlock = others.length === 0 ? "" : `
+          <h4>Other suggestions (${others.length})</h4>
+          <ul id="otherProposals">${others.map(p => `
+            <li style="margin:8px 0">
+              <span class="pill ${p.status === "ACTIVE" ? "local" : "warn"}">${escapeHtml(p.status)}</span>
+              ${p.suggested_start_utc ? `<code>${escapeHtml(p.suggested_start_utc)}</code>` : "No time selected"}
+              <button class="secondary" type="button" data-select-proposal="${escapeHtml(p.id)}">View</button>
+            </li>`).join("")}
+          </ul>`;
         const staleBanner = primary.status === "STALE"
-          ? `<div class="coord-error" role="alert">Stale proposal (${escapeHtml(primary.stale_reason || "calendar changed")}): refresh sync before acting on this suggestion.</div>`
+          ? `<div class="coord-error" role="alert">Stale proposal: ${escapeHtml(staleExplanation(primary.stale_reason))}</div>`
           : primary.status === "INCOMPLETE"
           ? `<div class="coord-error" role="status">Incomplete suggestion (${escapeHtml(primary.stale_reason || "local extraction incomplete")}): no cloud call was made automatically.</div>`
           : "";
@@ -1260,7 +1294,14 @@
             <ul>${altItems}</ul>
             ${cloudActionBlock}
           </div>
+          ${othersBlock}
         `;
+        container.querySelectorAll("[data-select-proposal]").forEach(b => {
+          b.onclick = () => {
+            selectedProposalId = b.dataset.selectProposal;
+            loadCoordinatorProposals();
+          };
+        });
         if (typeof bindCloudPreviewControls === "function") {
           bindCloudPreviewControls(primary.id);
         }

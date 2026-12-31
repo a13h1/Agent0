@@ -87,6 +87,7 @@ async def test_local_cascade_system1_vs_system2_zero_cloud_and_e4_retention(
     fake_clock: FakeClock,
     fake_mcp_launcher: Callable[[dict[str, Any]], tuple[Path, list[str]]],
 ) -> None:
+    tmp_settings.tier0_system1_validated_classes = ["clear"]
     secret_email_text = "PRIVATE_SALARY_DISCUSSION_TOKEN_88421 Can we meet for 30 min tomorrow?"
     _, cal_cmd = fake_mcp_launcher(
         {"sync_mode": "snapshot", "calendar_pages": [{"sync_mode": "snapshot", "events": []}]}
@@ -206,6 +207,7 @@ async def test_system1_invalid_escalates_to_system2_and_local_failure_is_incompl
     fake_clock: FakeClock,
     fake_mcp_launcher: Callable[[dict[str, Any]], tuple[Path, list[str]]],
 ) -> None:
+    tmp_settings.tier0_system1_validated_classes = ["clear"]
     _, cal_cmd = fake_mcp_launcher(
         {"sync_mode": "snapshot", "calendar_pages": [{"sync_mode": "snapshot", "events": []}]}
     )
@@ -387,6 +389,7 @@ async def test_default_app_container_wires_system_one_and_falls_back_to_system_t
     fake_clock: FakeClock,
 ) -> None:
     """T070: Default AppContainer instantiates SystemOneLocalProvider & falls back when down."""
+    tmp_settings.tier0_system1_validated_classes = ["clear"]
     import httpx
 
     from agento.coordinator.cascade import LocalMeetingCascade

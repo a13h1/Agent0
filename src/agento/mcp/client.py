@@ -355,7 +355,9 @@ async def inspect_stdio_server_tool_schemas(
     except TimeoutError as exc:
         raise McpBoundaryError("Timed out inspecting local stdio MCP server tools.") from exc
     except Exception as exc:
-        raise McpBoundaryError(f"Failed to inspect local stdio MCP server: {exc}") from exc
+        raise McpBoundaryError(
+            f"Failed to inspect local stdio MCP server: {_unwrap_startup_error(exc)}"
+        ) from exc
 
 
 async def inspect_stdio_server_tool_hashes(

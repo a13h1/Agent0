@@ -81,7 +81,8 @@ class Settings(BaseSettings):
     # Meeting Coordinator System 1 / System 2 local cascade (D24, D29, D30)
     tier0_system1_base_url: str = "http://127.0.0.1:11435/v1"
     tier0_system1_model: str = "system-one-minicpm5-2b-q8"
-    tier0_system1_validated_classes: list[str] = Field(default_factory=lambda: ["clear"])
+    # Task classes System 1 may handle. Empty until an evaluation on this Mac supports one (FR-008)
+    tier0_system1_validated_classes: list[str] = Field(default_factory=list)
     tier0_system1_timeout_seconds: float = 30.0
 
     # Tier 1 / Tier 2: Google AI Studio (Gemini)

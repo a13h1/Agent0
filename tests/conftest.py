@@ -214,3 +214,13 @@ def tmp_settings(tmp_path: Path) -> Settings:
         default_run_budget_microusd=50_000,
         daily_global_budget_microusd=100_000,
     )
+
+
+def secret_checking_command(base_cmd: list[str], secret_file: Path) -> list[str]:
+    """Wrap a fake MCP launch command so it exits unless given the secret in secret_file."""
+    code = (
+        "import os, sys; "
+        "os.environ.get('MCP_SOURCE_SECRET') == open(sys.argv[1]).read() or sys.exit(1); "
+        "os.execv(sys.argv[2], sys.argv[2:])"
+    )
+    return [sys.executable, "-c", code, str(secret_file), *base_cmd]

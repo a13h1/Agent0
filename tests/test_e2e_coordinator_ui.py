@@ -20,7 +20,13 @@ from agento.config import Settings
 from agento.domain.errors import ProviderUncertainDeliveryError
 from agento.domain.models import ModelResponse, TokenUsage
 from agento.mcp.client import compute_tool_schema_sha256
-from tests.conftest import FakeClock, FakeCloudProvider, FakeLocalProvider, InMemorySecretStore
+from tests.conftest import (
+    FakeClock,
+    FakeCloudProvider,
+    FakeLocalProvider,
+    InMemorySecretStore,
+    secret_checking_command,
+)
 from tests.fake_mcp_server import DEFAULT_TOOL_SCHEMAS
 
 CAL_HASH = compute_tool_schema_sha256(DEFAULT_TOOL_SCHEMAS["calendar_list_events"])
@@ -674,6 +680,19 @@ def test_e2e_cloud_preview_consent_and_redacted_egress_history(
             page.locator("#cloudDecisionOutcome").get_by_text("expired").wait_for(state="visible")
             assert len(cloud.sent_bodies) == 1
 
+            # The calendar is now older than its freshness limit; cloud help returns once synced
+            page.evaluate(
+                """async () => {
+                    await fetch('/api/coordinator/sources/src_cal/sync', {method: 'POST'});
+                }"""
+            )
+            page.wait_for_function(
+                """async () => {
+                    const r = await fetch('/api/coordinator/proposals');
+                    return (await r.json()).sources_fresh;
+                }"""
+            )
+
             # Browser back/bfcache pageshow invalidates an open preview so it cannot dispatch
             page.click("#refreshProposalsBtn")
             page.locator("#prepareCloudPreviewBtn").wait_for(state="visible")
@@ -728,5 +747,108 @@ def test_e2e_cloud_preview_consent_and_redacted_egress_history(
             err_text = page.locator("#egressErrorBanner").inner_text()
             assert "migration" in err_text.lower() or "scrub" in err_text.lower()
             assert "0 outbound cloud calls" not in page.locator("#egressTableBody").inner_text()
+        finally:
+            browser.close()
+
+
+def test_e2e_usable_suggestion_first_and_review_retry_with_new_secret(
+    tmp_path: Path,
+    fake_mcp_launcher: Callable[[dict[str, Any]], tuple[Path, list[str]]],
+) -> None:
+    scenario_path, base_cmd = fake_mcp_launcher({})
+    secret_file = tmp_path / "expected_secret"
+    secret_file.write_text("old", encoding="utf-8")
+    cmd = secret_checking_command(base_cmd, secret_file)
+    token = "playwright-review-token-0123456789abcdef01234"
+    settings = Settings(
+        workspace_dir=tmp_path / "ws", data_dir=tmp_path / "data", gemini_api_key=""
+    )
+
+    def proposal(pid: str, status: str, reason: str | None) -> dict[str, Any]:
+        return {
+            "id": pid,
+            "status": status,
+            "stale_reason": reason,
+            "suggested_start_utc": f"2027-01-06T17:00:00+00:00#{pid}",
+            "suggested_end_utc": "2027-01-06T17:30:00+00:00",
+            "why_it_fits": f"why {pid}",
+            "source_context": [],
+            "alternatives": [],
+            "model_disclosure": None,
+        }
+
+    workspace = {
+        "availability_configured": True,
+        "sources_fresh": True,
+        "stale_sources": [],
+        "checked_at": "2027-01-05T16:00:00+00:00",
+        "proposals": [
+            proposal("good", "ACTIVE", None),
+            proposal("passed", "STALE", "suggested_time_passed"),
+            proposal("replaced", "STALE", "superseded_version"),
+        ],
+    }
+    with run_live_server(settings=settings, auth_token=token) as base_url, sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page()
+        try:
+            page.route(
+                "**/api/coordinator/proposals",
+                lambda route: route.fulfill(json=workspace),
+            )
+            page.goto(f"{base_url}/?token={token}", wait_until="networkidle")
+            page.click("#refreshProposalsBtn")
+            page.locator("[data-proposal-id='good']").wait_for(state="visible")
+            assert page.locator("#otherProposals li").count() == 1
+            page.click("[data-select-proposal='passed']")
+            page.locator("[data-proposal-id='passed']").wait_for(state="visible")
+            text = page.locator("#proposalWorkspaceState").inner_text()
+            assert "already passed" in text and "refresh sync" not in text
+
+            status = page.evaluate(
+                """async (body) => (await fetch('/api/coordinator/sources', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify(body),
+                })).status""",
+                {
+                    "source_id": "src_cal",
+                    "kind": "calendar",
+                    "display_name": "Calendar",
+                    "publisher": "Test",
+                    "server_version": "1.0.0",
+                    "launch_command": cmd,
+                    "read_only_scopes": ["calendar.readonly"],
+                    "readable_data_summary": "Events",
+                    "token_storage_info": "Keychain",
+                    "allowed_tools": {"calendar_list_events": CAL_HASH},
+                    "secret_token": "old",
+                    "disclosure_accepted": True,
+                },
+            )
+            assert status == 201
+            # The tool changes, then the secret expires while the source awaits review
+            scenario_path.write_text(
+                json.dumps({"schema_override": {"calendar_list_events": {"type": "object"}}}),
+                encoding="utf-8",
+            )
+            page.evaluate(
+                """async () => { await fetch('/api/coordinator/sources/src_cal/reconnect', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: '{}',
+                }); }"""
+            )
+            secret_file.write_text("new", encoding="utf-8")
+            page.reload(wait_until="networkidle")
+            page.click("[data-action='reconnect']")
+            retry = page.locator("[data-action='retry-review']")
+            retry.wait_for(state="visible")
+            assert page.locator("#confirmReconnectBtn-src_cal").is_disabled()
+            page.fill("#reconnectSecret-src_cal", "new")
+            retry.click()
+            page.locator("#reconnectTools-src_cal").get_by_text("Changed").wait_for()
+            page.click("#confirmReconnectBtn-src_cal")
+            page.locator("[data-action='reconnect']").wait_for(state="detached")
         finally:
             browser.close()

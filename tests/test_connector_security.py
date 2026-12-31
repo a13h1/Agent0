@@ -18,7 +18,7 @@ from agento.api.app import AppContainer, create_app
 from agento.config import Settings
 from agento.domain.errors import SecretStoreError
 from agento.mcp.keychain import MAX_SECRET_LENGTH, MacOSKeychainSecretStore
-from tests.conftest import FakeClock, InMemorySecretStore
+from tests.conftest import FakeClock, InMemorySecretStore, secret_checking_command
 
 TOKEN = "test-local-token-0123456789abcdef0123456789"
 SOURCES = "/api/coordinator/sources"
@@ -227,3 +227,34 @@ async def test_changed_tool_can_be_reviewed_and_repinned(
         json={"allowed_tools": {tool["name"]: tool["schema_sha256"]}},
     )
     assert accepted.json()["status"] == "FRESH"
+
+
+async def test_review_accepts_a_new_secret_without_storing_it(
+    client: httpx.AsyncClient,
+    secret_store: InMemorySecretStore,
+    tmp_path: Path,
+    fake_mcp_launcher: Callable[[dict[str, Any]], tuple[Path, list[str]]],
+) -> None:
+    scenario_path, base_cmd = fake_mcp_launcher({})
+    secret_file = tmp_path / "expected_secret"
+    secret_file.write_text("old", encoding="utf-8")
+    payload = _payload(
+        secret_checking_command(base_cmd, secret_file),
+        disclosure_accepted=True,
+        secret_token="old",
+    )
+    assert (await client.post(SOURCES, json=payload)).status_code == 201
+    scenario_path.write_text(
+        json.dumps({"schema_override": {"calendar_list_events": {"type": "object"}}}),
+        encoding="utf-8",
+    )
+    drifted = await client.post(f"{SOURCES}/src_cal/reconnect", json={})
+    assert drifted.json()["status"] == "DISABLED_FOR_REVIEW"
+    secret_file.write_text("new", encoding="utf-8")
+
+    review_url = f"{SOURCES}/src_cal/review-tools"
+    expired = await client.post(review_url)
+    assert expired.status_code == 422 and "TaskGroup" not in expired.json()["detail"]
+    reviewed = await client.post(review_url, json={"secret_token": "new"})
+    assert reviewed.status_code == 200 and reviewed.json()[0]["changed"] is True
+    assert await secret_store.get_secret("agento.mcp", "src_cal") == "old"

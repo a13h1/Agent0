@@ -18,6 +18,7 @@ from agento.coordinator.service import MAX_FETCH_ATTEMPTS, MeetingCoordinator
 from agento.coordinator.sync_worker import SyncWorker
 from agento.domain.errors import (
     BudgetExceededError,
+    CloudConsentError,
     McpAuthError,
     McpBoundaryError,
     McpRateLimitError,
@@ -605,3 +606,137 @@ async def test_only_same_day_soft_conflicts_are_mentioned(
     prop = await h.proposal()
     assert prop.suggested_start_utc == "2027-01-05T16:00:00+00:00"
     assert ("soft conflict" in prop.why_it_fits) is mentioned
+
+
+def _gate(h: Harness, cloud: FakeCloudProvider) -> CloudEgressGate:
+    return CloudEgressGate(
+        provider=cloud,
+        repo=h.repo,
+        daily_budget_microusd=1_000_000,
+        settings=Settings(gemini_api_key="test-key"),
+    )
+
+
+async def _approve(h: Harness, consent_id: str, cloud: FakeCloudProvider) -> None:
+    consent = await h.repo.get_cloud_consent(consent_id)
+    assert consent is not None
+    await _gate(h, cloud).complete_with_consent(
+        consent_id=consent_id,
+        decision="APPROVE",
+        expected_payload_sha256=consent.payload_sha256,
+        expected_provider=consent.provider,
+        expected_model_id=consent.model_id,
+        expected_quoted_max_microusd=consent.quoted_max_microusd,
+    )
+
+
+async def test_updated_email_retires_its_old_cloud_proposal_and_preview(h: Harness) -> None:
+    prop = await _needs_cloud_proposal(h)
+    consent_id = await _prepare_consent(h, prop)
+    h.emails = [{"message_id": "m1", "version_etag": "2"}]
+    await h.sync("mail")
+
+    old = await h.proposal()
+    assert (old.status, old.stale_reason) == (ProposalStatus.STALE, "superseded_version")
+    consent = await h.repo.get_cloud_consent(consent_id)
+    assert consent is not None
+    assert (consent.status, consent.prepared_body_json) == (CloudConsentStatus.EXPIRED, None)
+    assert await h.repo.cloud_release_blocker(prop.id) == "superseded_version"
+
+
+async def test_email_updated_during_model_call_never_offers_cloud_help(h: Harness) -> None:
+    async def update_arrives() -> None:
+        h.emails = [{"message_id": "m1", "version_etag": "2"}]
+        await h.sync("mail")
+
+    h.model.needs_cloud = True
+    h.model.before_select = update_arrives
+    await h.configure()
+    await h.sync("cal")
+    await h.sync("mail")
+    await h.process()
+    proposals = (await h.repo.list_proposals_with_freshness_recheck()).proposals
+    assert {p.source_item_version: p.status for p in proposals}["1"] == ProposalStatus.STALE
+
+
+@pytest.mark.parametrize("outage", ["disconnected", "too_old"])
+async def test_cloud_help_pauses_while_the_calendar_is_not_current(
+    h: Harness, outage: str
+) -> None:
+    prop = await _needs_cloud_proposal(h)
+    if outage == "disconnected":
+        consent_id = await _prepare_consent(h, prop)
+        await h.repo.update_coordinator_source_state("cal", status=SourceStatus.AUTH_ERROR)
+    else:
+        h.clock.advance(minutes=10)
+        consent_id = await _prepare_consent(h, prop)
+        h.clock.advance(minutes=6)
+
+    shown = await h.proposal()
+    assert (shown.status, shown.stale_reason) == (ProposalStatus.STALE, "source_stale")
+    cloud = FakeCloudProvider([])
+    with pytest.raises(CloudConsentError, match="source_stale"):
+        await _approve(h, consent_id, cloud)
+    assert cloud.sent_bodies == []
+
+    if outage == "disconnected":  # Reconnecting moves the source back to CONNECTING
+        await h.repo.update_coordinator_source_state("cal", status=SourceStatus.CONNECTING)
+    await h.sync("cal")
+    assert (await h.proposal()).status == ProposalStatus.NEEDS_CLOUD_CONSENT
+    assert await h.repo.cloud_release_blocker(prop.id) is None
+
+
+async def test_routine_sync_in_progress_does_not_block_cloud_help(h: Harness) -> None:
+    prop = await _needs_cloud_proposal(h)
+    await h.repo.update_coordinator_source_state("cal", status=SourceStatus.SYNCING)
+    assert await h.repo.cloud_release_blocker(prop.id) is None
+
+
+async def test_expired_preview_is_scrubbed_even_if_the_calendar_is_stale(h: Harness) -> None:
+    consent_id = await _prepare_consent(h, await _needs_cloud_proposal(h))
+    h.clock.advance(minutes=16)
+    cloud = FakeCloudProvider([])
+    with pytest.raises(CloudConsentError, match="expired"):
+        await _approve(h, consent_id, cloud)
+    consent = await h.repo.get_cloud_consent(consent_id)
+    assert consent is not None
+    assert (consent.status, consent.prepared_body_json) == (CloudConsentStatus.EXPIRED, None)
+    assert cloud.sent_bodies == []
+
+
+async def test_viewing_passed_cloud_options_does_not_stop_a_new_suggestion(h: Harness) -> None:
+    prop = await _needs_cloud_proposal(h)
+    h.clock.set(datetime.fromisoformat(prop.alternatives[-1].start_utc) + timedelta(minutes=1))
+    shown = await h.proposal()
+    assert (shown.status, shown.stale_reason) == (ProposalStatus.STALE, "suggested_time_passed")
+
+    h.model.needs_cloud = False
+    h.events = [h.busy("2027-01-18T03:00:00+00:00")]
+    await h.sync()
+    await h.process()
+    assert (await h.proposal()).status == ProposalStatus.ACTIVE
+
+
+async def test_usable_suggestions_are_listed_before_newer_unusable_ones(h: Harness) -> None:
+    h.model.windows = ["tomorrow"]
+    await h.configure()
+    await h.sync("cal")
+    await h.sync("mail")
+    await h.process()
+    h.clock.advance(seconds=30)
+    h.model.windows = ["today"]
+    h.emails.append({"message_id": "m2", "version_etag": "1"})
+    await h.sync("mail")
+    await h.process()
+    h.clock.advance(minutes=40)
+    await h.sync("cal")
+    for _ in range(2):
+        proposals = (await h.repo.list_proposals_with_freshness_recheck()).proposals
+        assert [(p.source_item_id, p.status) for p in proposals] == [
+            ("m1", ProposalStatus.ACTIVE),
+            ("m2", ProposalStatus.STALE),
+        ]
+
+
+async def test_system_one_handles_nothing_until_a_class_is_validated() -> None:
+    assert Settings(_env_file=None).tier0_system1_validated_classes == []  # pyright: ignore[reportCallIssue]

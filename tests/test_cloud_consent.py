@@ -27,6 +27,7 @@ from agento.domain.models import (
     ProposalStatus,
     SlotCandidate,
     SourceKind,
+    SourceStatus,
     SyncMode,
     TokenUsage,
     WorkItemStatus,
@@ -693,6 +694,22 @@ async def test_http_cloud_preview_and_decide_status_codes(
             token_storage_info="Keychain",
             allowed_tools={},
             sync_mode=SyncMode.SNAPSHOT,
+        )
+        await container.repo.create_coordinator_source(
+            source_id="src_cal",
+            kind=SourceKind.CALENDAR,
+            display_name="Calendar",
+            publisher="Test",
+            server_version="1.0.0",
+            launch_command=["/bin/true"],
+            read_only_scopes=["calendar.readonly"],
+            readable_data_summary="Events",
+            token_storage_info="Keychain",
+            allowed_tools={},
+            sync_mode=SyncMode.SNAPSHOT,
+        )
+        await container.repo.update_coordinator_source_state(
+            "src_cal", status=SourceStatus.FRESH, dirty=False, last_success_at=now_iso
         )
         async with container.db.transaction() as tx:
             await tx.execute(

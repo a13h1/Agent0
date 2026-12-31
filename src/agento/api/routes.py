@@ -40,7 +40,6 @@ from agento.domain.models import (
     McpDisclosurePreview,
     MetricsSummary,
     ModelCallRecord,
-    ProposalStatus,
     ProposalWorkspaceView,
     RunRecord,
     RunStatus,
@@ -125,6 +124,10 @@ class ReconnectSourceRequest(BaseModel):
     allowed_tools: dict[str, str] | None = None
     secret_token: str | None = Field(default=None, max_length=4096)
     disclosure_accepted: bool = True
+
+
+class ReviewToolsRequest(BaseModel):
+    secret_token: str | None = Field(default=None, max_length=4096)
 
 
 class ToolReviewItem(BaseModel):
@@ -524,8 +527,13 @@ def build_router() -> APIRouter:
         "/api/coordinator/sources/{source_id}/review-tools",
         response_model=list[ToolReviewItem],
     )
-    async def review_source_tools(request: Request, source_id: str) -> list[ToolReviewItem]:
-        """Show the changed tool contracts of a disabled source without pinning or calling them."""
+    async def review_source_tools(
+        request: Request, source_id: str, body: ReviewToolsRequest | None = None
+    ) -> list[ToolReviewItem]:
+        """Show the changed tool contracts of a disabled source without pinning or calling them.
+
+        A refreshed secret may be supplied for this check; it is stored only on reconnect.
+        """
         container = request.app.state.container
         rec = await container.repo.get_coordinator_source(source_id)
         if rec is None:
@@ -534,7 +542,9 @@ def build_router() -> APIRouter:
             raise HTTPException(status_code=409, detail="Source is not awaiting a tool review.")
 
         await container.latch_coordinator_taint()
-        secret = await container.secret_store.get_secret("agento.mcp", source_id)
+        secret = body.secret_token if body is not None else None
+        if not secret:
+            secret = await container.secret_store.get_secret("agento.mcp", source_id)
         try:
             schemas = await inspect_stdio_server_tool_schemas(
                 launch_command=rec.launch_command,
@@ -675,19 +685,16 @@ def build_router() -> APIRouter:
         prop = await container.repo.get_proposal(proposal_id)
         if prop is None:
             raise HTTPException(status_code=404, detail=f"Proposal not found: {proposal_id}")
-        if prop.status == ProposalStatus.STALE:
+        blocker = await container.repo.cloud_release_blocker(prop.id)
+        if blocker is not None:
             raise HTTPException(
                 status_code=409,
-                detail="Proposal is stale; wait for a new suggestion before using the cloud.",
+                detail=f"This suggestion is not current ({blocker}); cloud help is unavailable.",
             )
         now = container.clock()
         alternatives = [
             a for a in prop.alternatives if datetime.fromisoformat(a.start_utc) >= now
         ]
-        if prop.status == ProposalStatus.NEEDS_CLOUD_CONSENT and not alternatives:
-            raise HTTPException(
-                status_code=409, detail="Every option in this proposal has already passed."
-            )
 
         excerpt = body.prompt_excerpt if body is not None else None
         if excerpt is None:
