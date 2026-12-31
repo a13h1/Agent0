@@ -23,9 +23,9 @@ The assistant should not wake a model just because time passed. Cheap change det
 - Never send private email or calendar data to a cloud model without explicit per-request approval of the exact payload, provider, and model. A denial or changed payload must block dispatch. Any positive expected direct charge also requires explicit per-request permission.
 - Cloud consent expires 15 minutes after the exact preview is created; it remains one-use and session-bound (D14).
 - Keep cloud-data approval separate from approval for any future external side effect.
-- Track model, latency, cost, outcome, explicit user feedback, and task-level reliability so local and cloud options can be compared on evidence.
-- Incorporate only explicit, structured meeting-coordinator feedback into future proposals through a local, user-manageable preference record; do not infer broad memory, train model weights, or send feedback/raw meeting content to telemetry.
-- After a cloud request completes, replace its raw local egress body with a digest and non-content metadata; scrub stale preflight rows on startup (D11). On the first startup after upgrade, scrub existing completed payloads too (D13).
+- Track model, latency, cost, task outcome, and task-level reliability so local and cloud options can be compared on evidence; feedback collection is deferred under RED1.
+- **Deferred under RED1:** incorporate explicit, structured meeting-coordinator feedback into future proposals through a local, user-manageable preference record. Do not collect feedback in the first useful release; if later approved, do not infer broad memory, train model weights, or send feedback/raw meeting content to telemetry.
+- After a cloud request completes, replace its raw local egress body with a digest and non-content metadata; scrub stale preflight rows on startup (D11). On the first startup after upgrade, scrub existing completed payloads too (D13). “Scrubbed” means logical removal from Agent0's active database/API; attempt a best-effort WAL checkpoint after commit, and make no erasure claim for external backups, filesystem snapshots, or residual bytes.
 - Defer financial documents, broad memory, delegation, and autonomous writes.
 
 ## Design Constitution
@@ -63,7 +63,7 @@ Build a personal, read-only coordinator around MCP servers selected after the em
 2. Run deterministic availability and conflict checks first, using the event contract in C4. Pass changed external text through the existing quarantine pattern. For changed content that needs interpretation, use the fast System 1 decision tier (`system-one`/MiniCPM5) only for task classes validated on sanitized fixtures. Escalate to the more deliberate System 2 local LLM tier (Ollama/Qwen) only when the task is outside System 1's validated capability set or its output fails deterministic schema/consistency checks. Do not escalate based solely on uncalibrated model self-confidence. Both model tiers receive no tools and must use local endpoints. If the required local tier is unavailable, show an explicit incomplete/error outcome; do not silently send data to cloud.
 3. If local inference cannot handle a case and a cloud model is useful, choose the cheapest configured tier that meets the task's validated needs, then construct the smallest necessary request. Before dispatch, show the user the exact private data, provider, model, expected cost, and cost source. Any positive expected direct charge requires explicit approval. For cloud release, require a one-use, session-bound approval that expires 15 minutes after preview creation and is bound to the complete outbound payload, provider, model, and quoted cost; consume it atomically. Any change, expiry, or reuse requires a new approval. A decline means no cloud request. If no configured tier or reliable cost estimate is available, show cloud as unavailable and do not dispatch. Quotes and budget reservations follow C3; dispatch states and crash recovery follow C5.
 4. Preserve the local-only taint for the whole run. Implement the approved cloud path as a separate, explicit egress authorization; never treat approval as a general taint reset or session-wide permission.
-5. Record model choice, cost, latency, approval decision, task outcome, and optional user feedback using existing audit patterns. Use explicit feedback as structured context in future proposals, stored in a meeting-coordinator-scoped local preference record with view/edit/delete controls. Do not add email/calendar write tools or broad memory in this milestone.
+5. Record model choice, cost, latency, and task outcome using existing audit patterns. The optional feedback controls and preference-reuse path are deferred under RED1; do not collect or apply feedback in the first useful release. Do not add email/calendar write tools or broad memory in this milestone.
 
 ## Open Questions
 
@@ -74,7 +74,7 @@ Build a personal, read-only coordinator around MCP servers selected after the em
 - Do available local/cloud model options have reliable per-task cost estimates, and which cheapest option meets the validated quality/reliability needs?
 - What task-level reliability threshold do sanitized clear/ambiguous/conflict evaluations support for stop, ask, or cloud escalation?
 - Resolved by D11: replace raw local egress bodies with a digest and non-content metadata after completion, and scrub stale preflight rows on startup.
-- Resolved by D6: optional explicit feedback can inform future meeting suggestions through narrow, local, user-manageable preferences; broad memory and model training remain out of scope.
+- D6 originally approved optional explicit feedback through narrow local preferences; RED1 later deferred that feature from the first useful release to `TODOS.md`. Do not collect feedback or apply preference reuse in M3.
 
 ## Success Criteria
 
@@ -83,7 +83,6 @@ Build a personal, read-only coordinator around MCP servers selected after the em
 - Positive-cost dispatch is blocked without explicit per-request permission; cloud approval is invalidated by any payload, provider, model, quoted-cost change, expiry, or reuse; refusal causes no egress.
 - The first milestone has no email-send or calendar-write capability, and all external provider access uses read-only MCP tools without a direct API fallback.
 - Every model call has enough metadata to compare cost, latency, and task outcome without silently treating an unsuccessful suggestion as success.
-- Users can optionally mark a suggestion used, adjusted, or not useful; explicit structured feedback stays local, is separately manageable, and may inform future meeting suggestions without changing model weights.
 - Benchmark both local tiers on sanitized clear, ambiguous, and conflict scenarios; verify simple validated cases use the cheapest passing option, harder/out-of-profile cases escalate only as needed, and measure task reliability, latency, peak unified-memory use, and direct cost before relying on either.
 
 ## Distribution Plan
@@ -141,7 +140,7 @@ No unresolved findings.
 - Minimum moving parts: one coordinator, provider-specific functions behind clear boundaries, existing router/quarantine/egress policy, and focused tests. No event broker, finance integration, broad memory, or write tools in this milestone.
 - Existing precedent: use the current typed tool registry, local-only taint enforcement, tool-less quarantine, per-call cost accounting, and egress ledger. No new package or vendor dependency is selected.
 - Search: Search unavailable — proceeding with in-distribution knowledge only. Aside and a WebSearch tool were unavailable; provider-specific research waits until providers are chosen.
-- TODOs: no `TODOS.md` and no linked issue; no new TODO is created.
+- TODOs: `TODOS.md` now contains the user-approved EXP1 specialist-platform and RED1 feedback follow-ups plus the separate E9 web-page-retention task; this review proposes no additional TODO. No linked issue is identified.
 - Distribution: personal macOS install only; no public package, hosted service, or publish pipeline in this milestone.
 
 ### Premise table
@@ -155,7 +154,7 @@ No unresolved findings.
 | User hardware/runtime | User confirmed MacBook Pro M3 Max with 36 GB unified memory; Ollama and `qwen3.6:35b-a3b` are installed; System 1 (`system-one`/MiniCPM5-2B-Q8) remains the proposed fast decision tier pending endpoint verification and benchmark. | `src/agento/config.py:59-64`; `src/agento/providers/openai_compat.py:28-29`; local Ollama model inventory; user clarification in session | hardware/Ollama candidate verified; System 1 endpoint and both tiers' task/routing quality, latency, and peak memory unverified |
 | Provider contracts | First email/calendar services and compatible read-only MCP servers are deferred pending compatibility research; specific cursors and quotas/cadence remain unknown; D12 establishes reconciliation requirement. | `docs/designs/event-driven-meeting-coordinator.md:22,56-64,250-280` | selection deferred; contract details unverified |
 | Quality threshold | The minimum task-level reliability needed before stopping, asking, or escalating is not selected. | `docs/designs/event-driven-meeting-coordinator.md:62-64` | unverified |
-| Retention policy | D11 selects post-dispatch digest/metadata retention and stale-preflight cleanup; D13 applies it to existing completed rows. | `docs/designs/event-driven-meeting-coordinator.md:23-26,209-248,360-393`; `src/agento/storage/schema.sql:75` | resolved |
+| Retention policy | D11 selects post-dispatch digest/metadata retention and stale-preflight cleanup; D13 applies it to existing completed rows; RET1 defines logical deletion and the WAL/backup limit. | `docs/designs/event-driven-meeting-coordinator.md:23-26,209-248,360-393,1276-1305`; `src/agento/storage/schema.sql:75`; `src/agento/storage/db.py:34` | resolved |
 | Consent expiry | D14 selects 15 minutes from preview creation. | `docs/designs/event-driven-meeting-coordinator.md:24,53,395-428` | resolved |
 
 ### Reality rows
@@ -165,8 +164,8 @@ No unresolved findings.
 | premise-table | pass; `unverified=3` (actual Mac/runtime, provider capabilities/scopes/interval, and task reliability threshold remain open) | `docs/designs/event-driven-meeting-coordinator.md:28-37,56-64`; `README.md:3,7` |
 | already-done | pass; no matching change since the ask date; existing taint and quarantine paths are reusable | `src/agento/router/policy.py:64-72`; `src/agento/policy/quarantine.py:15-34` |
 | surface-check | pass; the plan names no new CLI flags, HTTP routes, or third-party commands | `docs/designs/event-driven-meeting-coordinator.md:46-55` |
-| binding-decisions | pass; no branch decision-log entries; D8 cloud-excerpt approval, D10 grouped layout, D11/D13 retention, D12 reconciliation, and D14 expiry are retained | `docs/designs/event-driven-meeting-coordinator.md:17,23-27,50,118-122,209-280,395-428` |
-| numbers | pass; 5–7 files is labeled an estimate, zero model calls is a test target, and 15-minute expiry is user-selected, not measured | `docs/designs/event-driven-meeting-coordinator.md:24,50,66-70,120,395-428` |
+| binding-decisions | pass; no branch decision-log entries; D8 cloud-excerpt approval, D10 grouped layout, D11/D13/RET1 retention, D12 reconciliation, and D14 expiry are retained | `docs/designs/event-driven-meeting-coordinator.md:17,23-27,50,118-122,209-280,395-428,1276-1305` |
+| numbers | pass; the original 5–7-file estimate is superseded by 20+ implementation paths across T1–T11; zero model calls is a test target and 15-minute expiry is user-selected, not measured | `docs/designs/event-driven-meeting-coordinator.md:24,50,66-70,120,395-428,698-747` |
 | deferred-asks | pass; no linked issue; the unresolved provider/hardware/reliability questions are listed | `docs/designs/event-driven-meeting-coordinator.md:56-64` |
 | pr-count | pass; default one PR per wave; this is a documentation-only personal milestone | `docs/designs/event-driven-meeting-coordinator.md:74-75` |
 | prior-art | pass; no dependency is selected or vendored; provider-specific research waits until provider selection | `docs/designs/event-driven-meeting-coordinator.md:56-64` |
@@ -180,7 +179,7 @@ No unresolved findings.
 REALITY: premise-table pass three explicit unknowns retained as open questions; unverified=3 docs/designs/event-driven-meeting-coordinator.md:28-37,56-64
 REALITY: already-done pass current router, taint, and quarantine patterns exist; no matching recent commit src/agento/router/policy.py:64-72
 REALITY: surface-check pass no new command, flag, or route is named docs/designs/event-driven-meeting-coordinator.md:46-55
-REALITY: binding-decisions pass D8 cloud excerpt, D10 grouped layout, D11/D13 retention, D12 reconciliation, and D14 expiry remain recorded docs/designs/event-driven-meeting-coordinator.md:17,23-27,50,118-122,209-280,395-428
+REALITY: binding-decisions pass D8 cloud excerpt, D10 grouped layout, D11/D13/RET1 retention, D12 reconciliation, and D14 expiry remain recorded docs/designs/event-driven-meeting-coordinator.md:17,23-27,50,118-122,209-280,395-428,1276-1305
 REALITY: numbers pass file count estimated, zero-call behavior a test target, and 15-minute expiry user-selected rather than measured docs/designs/event-driven-meeting-coordinator.md:24,50,66-70,120,395-428
 REALITY: deferred-asks pass no linked issue; open questions are recorded docs/designs/event-driven-meeting-coordinator.md:56-64
 REALITY: pr-count pass one PR default; no publication pipeline docs/designs/event-driven-meeting-coordinator.md:74-75
@@ -355,8 +354,8 @@ USER FLOWS
 [new] recover missed events after offline/restart [GAP] [→E2E] (headless)
 [new] understand provider/model failure or unknown delivery result [GAP]
 
-COVERAGE: 3/17 paths tested (18%) | Code paths: 3/11 (27%) | User flows: 0/6 (0%)
-QUALITY: ★★★:3 ★★:0 ★:0 | GAPS: 14 (2 headless E2E, 1 browser E2E, 1 eval)
+COVERAGE (pre-RED1 baseline): 3/17 paths tested | Code paths: 3/11 | User flows: 0/6
+QUALITY (pre-RED1 baseline): ★★★:3 ★★:0 ★:0 | GAPS: 14; counts not recalculated after deferring feedback
 ```
 
 ### Findings
@@ -460,7 +459,10 @@ No issues found.
 
 - OpenTelemetry/Langfuse: no telemetry destination or content allowlist is approved; retain only existing local cost/latency records.
 - Temporal/Google ADK: the personal workflow can use the existing SQLite/repository and router boundaries; no second orchestration runtime is justified.
-- Email sending, invitation creation, calendar writes, finance data, broad memory, delegation, multi-user hosting, and public distribution: these exceed the approved read-only personal milestone.
+- Email sending, invitation creation, calendar writes, finance data, broad memory, multi-user hosting, and public distribution: these exceed the approved read-only personal milestone.
+- A shared specialist-agent runtime and task router: deferred under EXP1 (the user chose B); no delegation runtime is part of this milestone. See the approved future-design task in `TODOS.md`.
+- Optional used/adjusted/not-useful feedback controls and coordinator-specific preference reuse: deferred under RED1 (the user chose A); the first useful release neither collects feedback nor changes suggestions based on stored preferences. See `TODOS.md`.
+- OS-enforced per-process network restrictions for local MCP servers: not included under SEC1; the user chose to trust the explicitly pinned server after setup disclosure. The residual network-egress risk remains.
 - Cleanup of stored web page content: tracked in `TODOS.md` (E9).
 - Running several Agent0 processes on one data directory: blocked by E3.
 - Building a custom MCP server: unnecessary with snapshot comparison (E2).
@@ -517,6 +519,7 @@ Today runs are in-memory `asyncio` tasks (`src/agento/core/orchestrator.py:149-1
 - **Lifecycle:** one worker task, started by app startup after the database connects and startup recovery (C5) finishes, and cancelled and awaited before the database closes. No separate daemon or event broker. Nothing syncs while Agent0 is not running; the next start catches up from the cursor.
 - **Implementation:** a plain `asyncio` task in the existing FastAPI process, with its state in the existing SQLite database. No Temporal, Celery, or other workflow runtime. Reconsider only if Agent0 needs multiple hosts, or long multi-step workflows with external writes whose recovery becomes hard to maintain by hand.
 - **One entry point:** push hints, the periodic timer, app start, and manual refresh all request a sync for a source. Requests for the same source coalesce, and at most one sync per source runs at a time.
+- **Mid-sync hints (HINT1):** a hint received during an active sync sets a per-source dirty flag. After that sync completes, run exactly one follow-up for the coalesced hints; never overlap source syncs, and keep the source stale until the latest sync succeeds.
 - **Durable state per source:** sync method (`cursor` or `snapshot`), cursor if any, window covered, last attempt, last success, next due time, consecutive failures, and last error category.
 - **Single process (E3):** take an exclusive lock file in the data directory before opening the database, and hold it until shutdown. If it is taken, exit with a clear message. The operating system releases it if the process dies. This replaces per-source leases and also protects startup recovery and scrubbing.
 - **Change detection (E2):** use the server's cursor if it has one. Otherwise, fetch the complete search window and compare it with the stored snapshot by stable ID and a hash of the canonical C4 fields.
@@ -528,6 +531,7 @@ Today runs are in-memory `asyncio` tasks (`src/agento/core/orchestrator.py:149-1
 - **Timing:** compare the stored next-due wall-clock time at least once a minute. `asyncio` timers alone can run late after the Mac sleeps.
 - **Load:** interpret one work item at a time so background work does not stack local model calls.
 - **Failures:** use bounded exponential backoff with jitter and honor provider retry hints. An invalid or expired cursor triggers a bounded full resync into a new snapshot, and the source cannot support proposals until it completes. Authentication failures stop retries until the user reconnects.
+- **Observability:** record local sync transitions with an opaque source/work/run correlation ID, phase, attempt, duration, outcome, error category, and next retry time. Never log provider content, credentials, or raw model output.
 
 ### C2: MCP runtime boundary
 
@@ -537,6 +541,7 @@ The repository has no MCP client, and `ToolRegistry` holds in-process tools (`sr
 - **Transport:** support local stdio servers first **[confirmed]**. A remote MCP server would put another party in the path of private data, so it needs a separate decision.
 - **Process lifecycle:** the sync worker starts each configured server, applies startup and per-call timeouts, restarts it with C1 backoff, and terminates it on shutdown. One server's failure marks only that source as failed. Use the official MCP Python SDK, and open and close each client session inside the same long-lived task; closing it from another task is a known source of cancel-scope errors.
 - **Installation:** pin an exact server version and launch command. Do not fetch the latest version at launch.
+- **Trust decision (SEC1):** treat the exact pinned local server as a user-approved integration boundary. Before connection, show its publisher/source, exact version and launch command, provider scopes, data it can read, and where any server-owned tokens are stored. Do not claim that Agent0's egress gate or provider read-only scope blocks the server's own network traffic; no OS-level egress sandbox is in scope.
 - **Credentials:** request the provider's read-only scopes. Store any secret Agent0 holds in macOS Keychain **[confirmed]**, never in SQLite, logs, or the dashboard. Pass a server only the environment variables it needs. If a server stores its own tokens, record where and show that during setup.
 - **Tool allowlist:** allow exact tool names per server and pin a hash of each tool's input schema. A missing or changed tool disables the source until it is reviewed. Server-supplied read-only annotations are hints, not proof; the provider's read-only scope is the enforcing control.
 - **Taint:** latch the coordinator session to `LOCAL_ONLY` before the first MCP call, not after a result arrives. The existing latch covers only registered tools marked `LOCAL_ONLY` (`src/agento/core/orchestrator.py:568-571`), so direct coordinator calls need their own enforcement. If the latch fails, make no call.
@@ -598,7 +603,7 @@ The current gate checks past spend and records cost after the response (`src/age
 - **Transactions (E6):** add one transaction helper that takes the write lock, commits on success, and rolls back on any error or cancellation. Move every existing repository write to it. Today `src/agento/storage/repository.py` never rolls back, and a test confirmed that a half-finished write is committed by the next unrelated one.
 - **Migrations:** track a schema version and apply each migration in a transaction, before the app serves requests or starts syncing.
 - **Run records (E5):** reuse `sessions` and `runs`. The coordinator has one `LOCAL_ONLY` session and creates one run per batch of changes that needs a model; an unchanged sync creates none. Add a `trigger` field (`user` or `coordinator`) and use a content-free label as the prompt. Record every local call, including quarantine extraction, which is not recorded today.
-- **Retention (E4):** delete email text once its work item reaches `done` or `incomplete`; a retry fetches it again. Delete events when they leave the search window, and proposals when their events do. Clear coordinator run messages and cloud response text on the same schedule. Enable SQLite `secure_delete` so deleted content is overwritten.
+- **Retention (E4, RET1):** delete email text once its work item reaches `done` or `incomplete`; a retry fetches it again. Delete events when they leave the search window, and proposals when their events do. Clear coordinator run messages and cloud response text on the same schedule. For egress payloads, “scrubbed” means the active database/API row is replaced with digest and non-content metadata after the transaction commits; attempt a best-effort WAL checkpoint and expose checkpoint failures without claiming forensic erasure. `secure_delete` is enabled, but external backups, filesystem snapshots, and residual bytes are outside the guarantee.
 - **Audit log:** coordinator entries hold IDs, counts, hashes, and status only. The log is hash-chained, so content written there cannot be removed later. Do not reuse the web flow's raw blob storage or 500-character preview (`src/agento/core/orchestrator.py:595-637`).
 
 ### C6: Milestones
@@ -610,7 +615,7 @@ The earlier 5–7 file estimate is superseded; T1 alone names nine existing file
 | M0: Prerequisites | U1, U2, U4 | A compatible read-only MCP server is verified (a change cursor is optional, E2) and availability rules are chosen |
 | M1: Foundation and read path | T9, then T6 and T8 | Saves are all-or-nothing, old databases migrate, and one source reads through the allowlisted boundary |
 | M2: Durable sync | T7, deterministic part of T3, DUI2, T10 (connect flow) | Restart and missed-event tests pass; conflicts are found with zero model calls |
-| M3: Local interpretation | U3; T4, rest of T3, DUI1, DUI3, DUI4, T10 (review flow), T11 | Availability rules are set and source-linked proposals work locally; this is the first useful release |
+| M3: Local interpretation | U3; T4, rest of T3, DUI1, DUI4, T10 (review flow), T11 | Availability rules are set and source-linked proposals work locally; this is the first useful release |
 | M4: Approved cloud path | U5; T1 and T2 together, T10 (consent flow) | Consent, quote, crash, and scrub tests pass |
 | M5: Evaluation | T5, U6 | Local and approved-cloud outcomes are compared on the same fixtures |
 
@@ -642,8 +647,9 @@ CODE PATHS                                         USER FLOWS
  └─ second process refused at startup  [GAP]       [M3] Review a suggestion
 [M1] MCP boundary                                   ├─ set availability rules         [GAP][→E2E]
  ├─ allowlist / changed schema         [GAP]        ├─ options, sources, stale data   [GAP][→E2E]
+ ├─ exact publisher/version/command/scope disclosure before connect [GAP]
  ├─ hang, crash, restart, shutdown     [GAP][→E2E]  ├─ calendar changed while open    [GAP]
- └─ taint latched before first call    [GAP]        └─ add, edit, delete feedback     [GAP]
+ └─ taint latched before first call    [GAP]
 [M1] Availability rules (every C4 row) [GAP]       [M4] Approve a cloud request
 [M2] Snapshot sync                                  ├─ preview, approve once, result  [GAP][→E2E]
  ├─ add / change / move / delete       [GAP]        ├─ decline, expire, double-click  [GAP][→E2E]
@@ -663,6 +669,8 @@ CODE PATHS                                         USER FLOWS
 
 Crash tests start Agent0 as a real subprocess with a fake stdio MCP server and kill it at each boundary. Browser tests use fake providers and assert that the displayed request equals the request that would be sent.
 
+Required stop-reason assertions: provider authentication failure makes no further call until the user reconnects; a 429 honors the provider retry hint within the bounded backoff; a changed tool/schema disables that source until review; incomplete/stale calendar coverage blocks proposals; an invalid quote, consumed consent, or UNKNOWN dispatch cannot reach an automatic cloud retry.
+
 ## Failure modes
 
 | Path | Production failure | Required test/error handling | User-visible result |
@@ -679,7 +687,7 @@ Crash tests start Agent0 as a real subprocess with a fake stdio MCP server and k
 | Cost quote and budget | Unknown price, unverifiable token bound, or concurrent requests | Fail-closed quote and atomic reservation tests (C3) | Cloud unavailable or over budget; nothing sent |
 | Crash around dispatch | Process stops after consent is consumed, before a result is saved | Kill at each C5 boundary; mark unknown before scrubbing; never retry | Warns the request may have been delivered and billed |
 | Multi-step save | Error or shutdown between two writes | Rollback tests for the shared helper (C7) | The operation fails visibly; no partial data is kept |
-| Local retention | Private content left behind or written to the audit log | Seeded-text search across every table after cleanup (C7) | None; caught by tests |
+| Local retention | Private content left behind, checkpoint fails, or content is written to the audit log | Seeded-text search across active tables; record checkpoint outcome; migration/scrub failure blocks serving history | Show checkpoint warning without claiming forensic erasure; scrub failure yields an explicit startup/history error |
 
 These are required implementation checks, not evidence that the behavior already exists. The Codex review found four critical (P1) design gaps, now addressed by C1–C4 and refined by the engineering review (E2–E7). No failure mode above is left without both a required test and error handling.
 
@@ -689,51 +697,51 @@ Mostly sequential. After T9, two lanes can run in parallel: Lane A is T6 (new MC
 
 ## Implementation Tasks
 
-Synthesized from this review's findings. Each task derives from a specific finding above. Run with Claude Code or Codex; checkbox as you ship. Effort values are estimates and should be refined after provider selection.
+Synthesized from this review's findings. Each task derives from a specific finding above. Run with Claude Code or Codex; checkbox as you ship. Effort values are estimates and should be refined after provider selection; T6–T8 include provider/contract uncertainty.
 
 - [ ] **T1 (P1, human: ~6h / CC: ~1h)** — Egress authorization — Prepare one immutable request for preview, digest, and dispatch; enforce exact one-use session/provider/model/payload/quoted-cost binding, explicit approval for positive charges, 15-minute expiry, and unknown outcomes without clearing LOCAL_ONLY.
   - Surfaced by: Architecture Review 1; Test Review 3–4; Cloud approval handoff trace.
   - Files: `README.md`, `src/agento/providers/egress_gate.py`, `src/agento/domain/models.py`, `src/agento/storage/schema.sql`, `src/agento/storage/repository.py`, `src/agento/api/routes.py`, `src/agento/api/static/index.html`, `tests/test_security_taint.py`, `tests/test_policy_approvals.py`, focused cloud-consent tests.
-  - Verify: focused pytest cases prove ordinary tainted blocking, exact authorized dispatch once, explicit approval for positive cost, quoted-cost binding, and zero egress on denial, mutation, price change, unknown price, expiry, replay, or concurrent use; timeout is explicitly unknown.
+  - Verify: focused pytest cases prove ordinary tainted blocking, exact authorized dispatch once, explicit approval for positive cost, quoted-cost binding, and zero egress on nil/empty request, denial, mutation, price change, unknown price, expiry, replay, or concurrent use; nil/empty input shows an explicit invalid/incomplete state, and timeout is explicitly unknown. A provider error with uncertain billing retains the full quote and never looks like a free success-shaped failure.
   - Codex amendments: implement C3 and C5, including the output-token cap, atomic budget reservation, and the fix for failed sends recorded as zero cost. Also touches `src/agento/providers/gemini.py` and `src/agento/config.py`. Verify concurrent requests cannot overspend, fallback prices never produce a quote, and a kill at each dispatch boundary yields the C5 state. Implement the one-time cloud pass and single budget record (E8). Verify a changed body or reused consent sends nothing, the session stays tainted, and ordinary cloud calls still count exactly once. Ship with T2; the effort estimate above predates this scope.
-- [ ] **T2 (P1, human: ~4h / CC: ~45min)** — Egress retention — Replace completed request bodies with digest/metadata, scrub pre-D11 rows and stale preflight rows, and expose explicit scrubbed state in API/dashboard.
+- [ ] **T2 (P1, human: ~4h / CC: ~45min)** — Egress retention — Replace completed request bodies with digest/metadata, scrub pre-D11 rows and stale preflight rows, expose explicit scrubbed state in API/dashboard, and attempt a best-effort WAL checkpoint after commit.
   - Surfaced by: Architecture Review 3; Test Review 1; D11/D13 approved retention policy.
   - Files: `src/agento/storage/schema.sql`, `src/agento/storage/repository.py`, `src/agento/domain/models.py`, `src/agento/api/routes.py`, `src/agento/api/static/index.html`, focused migration/API tests.
-  - Verify: upgrade, completion, failure, stale-preflight, and interrupted/retried migration cases leave no raw body in SQLite/API/UI and retain digest/non-content metadata.
+  - Verify: upgrade, completion, failure, stale-preflight, and interrupted/retried migration cases leave no raw body in the active SQLite/API/UI state and retain digest/non-content metadata; do not serve history while scrub migration is incomplete; assert the WAL checkpoint result and show a non-blocking warning on checkpoint failure without overstating erasure from backups/snapshots.
   - Codex amendments: use the T9 migration mechanism and set the C5 final state in the same transaction as the scrub. Verify an interrupted dispatch survives restart as `UNKNOWN`.
 - [ ] **T3 (P1, human: ~1d / CC: ~4h)** — Meeting coordinator and provider sync — Implement selected read-only adapters, durable-cursor reconciliation, normalization/idempotency, deterministic availability checks, and zero-model-call no-change behavior.
   - Surfaced by: Architecture Review 2; Test Review 2 and critical-path coverage.
   - Files: `src/agento/providers/`, `src/agento/storage/`, `src/agento/domain/models.py`, a new coordinator module under `src/agento/`, focused provider-twin/coordinator tests.
-  - Verify: missed/duplicate/out-of-order notifications, restart/cursor recovery, unchanged snapshots, conflicts, and source-linked proposals; benchmark both System 1/System 2 local tiers and routing correctness on labeled clear, ambiguous, conflicting, and incomplete cases, including missed and unnecessary escalations; validated tasks use System 1 alone, out-of-profile or deterministically invalid outputs escalate to loopback System 2 Ollama/Qwen, both receive no model tools, and neither failure path silently falls back to cloud; blocked on U1–U4.
+  - Verify: missed/duplicate/out-of-order notifications, restart/cursor recovery, unchanged snapshots, conflicts, source-linked proposals, and completion of an older inference after a newer item version commits; the older result must not replace or appear as current. On identical labeled clear, ambiguous, conflicting, and incomplete fixtures, compare System 1-only, System 2-only, and routed behavior; measure task correctness, routing correctness, latency, and peak memory, including missed and unnecessary escalations. Validated tasks use System 1 alone, out-of-profile or deterministically invalid outputs escalate to loopback System 2 Ollama/Qwen, both receive no model tools, and neither failure path silently falls back to cloud. Assert System 1 malformed/empty/schema-invalid output escalates locally and System 2 refusal/empty/invalid output yields explicit incomplete with no proposal or cloud request; blocked on U1–U4.
   - Codex amendments: depends on T6–T8, which now own the MCP boundary, sync worker, and event contract. T3 keeps the coordinator, proposal gate, and local cascade; its effort estimate is stale.
 - [ ] **T4 (P1, human: ~4h / CC: ~45min)** — Typed email/event quarantine — Reuse the tool-less untrusted-content boundary without the URL-only DTO or success-shaped exception fallback.
   - Surfaced by: Code Quality Review; Test Review 2.
   - Files: `src/agento/policy/quarantine.py`, `src/agento/domain/models.py`, `tests/test_quarantine.py`, focused email/event tests.
-  - Verify: stable source identity and zero tools for injected input; malformed or failed local extraction returns explicit incomplete status and cannot yield a proposal/cloud dispatch.
+  - Verify: stable source identity and zero tools for injected input; malformed/empty/refusal/schema-invalid or failed local extraction returns explicit incomplete status and cannot yield a proposal/cloud dispatch.
 - [ ] **T5 (P2, human: ~6h / CC: ~1h)** — Task outcomes and sanitized eval — Record meeting-level outcomes separately from verifier status and compare local/approved-cloud results on the same clear, ambiguous, and conflict fixtures.
   - Surfaced by: Test Review 2 and the task-level reliability gap in the Premise table.
   - Files: `src/agento/storage/schema.sql`, `src/agento/storage/repository.py`, `src/agento/domain/models.py`, focused outcome tests and sanitized eval fixtures.
   - Verify: task outcome cannot be inferred from per-call verifier status; report accuracy against user-labeled fixtures without sending raw meeting text to telemetry; blocked on U3, U5, and U6.
-- [ ] **T6 (P1, estimate after U1)** — MCP runtime boundary — Implement C2 for one source: client, server lifecycle, credentials, allowlist, and taint latch before the first call.
+- [ ] **T6 (P1, human: ~1d / CC: ~3h, provisional after U1)** — MCP runtime boundary — Implement C2 for one source: client, server lifecycle, credentials, allowlist, and taint latch before the first call.
   - Surfaced by: Codex outside review, finding 2.
-  - Files: `pyproject.toml`, `src/agento/config.py`, `src/agento/api/app.py`, a new MCP module under `src/agento/`, focused tests with a fake stdio server.
-  - Verify: unlisted or changed tools are never called; a hung or crashed server affects only its source; no call happens if the taint latch fails; no MCP tool is offered to a model; secrets and raw results stay out of logs.
-- [ ] **T7 (P1, estimate after T6)** — Durable sync worker — Implement C1.
+  - Files: `pyproject.toml`, `src/agento/config.py`, `src/agento/api/app.py`, `src/agento/api/routes.py`, `src/agento/api/static/index.html`, a new MCP module under `src/agento/`, focused tests with a fake stdio server.
+  - Verify: unlisted or changed tools are never called; a hung or crashed server affects only its source; no call happens if the taint latch fails; no MCP tool is offered to a model; secrets and raw results stay out of logs; setup shows the exact pinned publisher/source, version, launch command, scopes, readable data, and token storage before user connection. Derive per-tool/page size bounds from the selected provider/server contract and test at-boundary and over-boundary responses. This does not claim process-level egress restriction.
+- [ ] **T7 (P1, human: ~1.5d / CC: ~4h, provisional after T6)** — Durable sync worker — Implement C1.
   - Surfaced by: Codex outside review, finding 1.
   - Files: `src/agento/api/app.py`, `src/agento/storage/schema.sql`, `src/agento/storage/repository.py`, a new sync module under `src/agento/`, focused restart tests.
-  - Verify: a kill before or after commit loses no change and creates no duplicate; hints coalesce; a second process exits at startup; a partial snapshot never deletes events; replaying a work item yields one run and one proposal; a retried or changed email fetches its body again; an invalid cursor resyncs without allowing stale proposals; shutdown is clean.
-- [ ] **T8 (P1, estimate after U1)** — Event and availability contract — Implement the C4 types, normalization, busy-time rules, and proposal gate as pure functions.
+  - Verify: a kill before or after commit loses no change and creates no duplicate; hints coalesce; a hint during an active sync causes exactly one follow-up after completion (using controlled pause/release points for both completion orders), and no proposal is offered while dirty/stale; a second process exits at startup; a partial snapshot never deletes events; replaying a work item yields one run and one proposal; a retried or changed email fetches its body again; an invalid cursor resyncs without allowing stale proposals; multi-page snapshots stay within the provider-derived aggregate limit and over-limit snapshots fail incomplete without advancing the cursor; authentication failure stops calls until reconnect, a 429 honors retry hints, and shutdown is clean. Local logs link source/work/run transitions using opaque identifiers and error categories, never content or credentials.
+- [ ] **T8 (P1, human: ~1d / CC: ~3h, provisional after U1)** — Event and availability contract — Implement the C4 types, normalization, busy-time rules, and proposal gate as pure functions.
   - Surfaced by: Codex outside review, finding 4.
   - Files: `src/agento/domain/models.py`, a new availability module under `src/agento/`, fixture-based tests.
   - Verify: one fixture for every C4 table row, both DST transitions, moved and cancelled recurring instances, and partial calendar coverage.
 - [ ] **T9 (P1, human: ~1.5 days / CC: ~1h)** — Storage foundation — Implement the C7 transaction helper, migrations, process lock, `trigger` field, and quarantine call recording.
   - Surfaced by: Engineering review E3, E5, E6.
   - Files: `src/agento/storage/db.py`, `src/agento/storage/repository.py`, `src/agento/storage/schema.sql`, `src/agento/api/app.py`, `src/agento/main.py`, `src/agento/policy/quarantine.py`, `src/agento/domain/models.py`, new storage and startup tests.
-  - Verify: all existing tests still pass; a failed or cancelled multi-step save leaves nothing behind; an existing database upgrades and an interrupted upgrade retries; a second process exits before touching the database; quarantine calls appear in `model_calls`.
+  - Verify: all existing tests still pass; a failed or cancelled multi-step save leaves nothing behind; an existing database upgrades and an interrupted upgrade retries; failed migration prevents serving API/UI data; rollback is limited to code compatible with the migrated schema and scrubbed rows (otherwise use a forward fix); a second process exits before touching the database; quarantine calls appear in `model_calls`; the retention scrub transaction and best-effort WAL checkpoint are covered by T2; indexed due-work and source/window queries use the intended query plans on maximum-sized fixtures.
 - [ ] **T10 (P1, human: ~1 day / CC: ~1h)** — Browser tests — Add Playwright as a development dependency and cover the connect, review, and consent flows as each milestone lands.
   - Surfaced by: Engineering review E7.
   - Files: `pyproject.toml`, `README.md`, new browser tests under `tests/`.
-  - Verify: displayed request equals the prepared request; decline, expiry, and reuse send nothing; a double-click sends once.
+  - Verify: displayed request equals the prepared request; nil/empty request shows an explicit invalid/incomplete state and sends nothing; decline, expiry, payload change, and reuse send nothing; a double-click sends once; browser back after preview expiry cannot dispatch the stale preview; changing calendar state while the review is open marks the proposal stale; scrub-migration failure is visible and never rendered as an empty history; the egress ledger explains the external-backup/snapshot limit and shows the WAL-checkpoint warning. README troubleshooting guidance covers reconnect/schema review, stale sync, UNKNOWN delivery, unavailable quotes/budgets, and failed migration recovery. Also verify tab/keyboard behavior, visible focus, live status announcements, 44×44px touch targets, 16px minimum body text, 4.5:1 normal-text contrast, and 3:1 focus contrast; after implementation, inspect the live workspace at desktop and phone widths.
 - [ ] **T11 (P1, human: ~4h / CC: ~30min)** — Availability settings — Add a form and API for time zone, working hours, meeting lengths, and conflict rules, seeded with the Mac's time zone (D23).
   - Surfaced by: second Codex review, finding 5.
   - Files: `src/agento/api/routes.py`, `src/agento/api/static/index.html`, `src/agento/storage/repository.py`, `src/agento/domain/models.py`, focused API and browser tests.
@@ -804,7 +812,7 @@ None.
 | MCP provider setup | Show the connection/sync phase, read-only scope, and last successful reconciliation; do not show message/event counts or content. | Say no provider is connected and offer the in-app connect action. | Name the failed/unsupported MCP connection; offer retry or a compatible server; never fall back to direct APIs. | Show connected provider, read-only tools, and last successful reconciliation. | Show each provider separately; identify which source is unavailable and avoid implying complete coverage. |
 | Meeting workspace | Show sync activity and last known freshness; mark prior results stale while refreshing. | Say no relevant changes or proposals are available; show the last check time and a connect action if no provider is connected. | Show the MCP read/cursor failure and retry/reconnect path; do not present stale data as current. | Show the proposal first, then its source context, conflict explanation, alternatives, and freshness. | Identify the missing source and limit or mark affected suggestions incomplete. |
 | Cloud release consent | Show that a preview is being prepared; no provider request is sent before approval. | Say cloud release is not needed for this proposal; show no approval action. | Explain denial, expiry, mismatch, or replay; show zero-egress outcome and require a refreshed preview when eligible. | Show the one-use approval and dispatch result distinctly; never treat verifier status as meeting correctness. | For possible delivery after timeout, show unknown, consume consent, and do not retry silently. |
-| Egress history | Show that local history is loading. | Say no cloud requests have been recorded. | Show a history/migration error; do not display an empty state that implies no requests. | Show digest, non-content metadata, and explicit scrubbed status. | Keep the history unavailable until legacy scrubbing completes; never expose remaining raw payloads. |
+| Egress history | Show that local history is loading. | Say no cloud requests have been recorded. | Show a history/migration error; do not display an empty state that implies no requests. | Show digest, non-content metadata, explicit scrubbed status, and the retention limit for external backups/snapshots. | Keep history unavailable until legacy scrubbing completes; if WAL checkpointing fails, show a non-blocking warning while preserving the logical-deletion caveat; never expose raw payloads. |
 
 - Pass 2 score after D4: 8/10. User-visible states are defined; provider-specific copy and exact connection/error remedies depend on the selected MCP server.
 
@@ -821,11 +829,11 @@ None.
 | 4 | Reviews a meeting proposal | Able to verify why it was suggested | Yes — source-linked proposal, conflict explanation, alternatives, and freshness are shown. |
 | 5 | Reviews a cloud-release request, if offered | Cautious but in control | Yes — exact payload, provider, model, and expected cost precede one-use approve/decline controls. |
 | 6 | Sees the result or a delivery timeout | Clear about completion or uncertainty | Yes — dispatch result is distinct; possible delivery after timeout is shown as unknown and is not retried silently. |
-| 7 | Uses the coordinator over time and gives optional feedback | Sees feedback reflected as narrow preferences, with control over what persists | Yes — D6 stores explicit structured feedback locally for future meeting suggestions, with view/edit/delete controls; no broad memory or model-weight training. |
+| 7 | Uses the coordinator over time | Receives consistent suggestions without unwanted memory | Yes — feedback controls and preference reuse are deferred from the first useful release under RED1; no feedback is collected or applied in M3. |
 
 - D5 — Initial sync progress. Actual answer: A, show phase and freshness. Accepted update: after connection, show the current connection/sync phase, read-only scope, and last successful reconciliation; do not show message/event counts or content. This keeps the wait legible without exposing extra provider data.
-- D6 — Proposal feedback and reuse. Actual answer: A, add optional local feedback, and B, retain narrow preferences for future runs. Accepted update: let users mark a proposal as used, adjusted, or not useful; store only the explicit structured feedback in a meeting-coordinator-scoped local preference record. Let the user view, edit, or delete those preferences. Use them as structured context in future proposals; do not imply online model training, add broad memory, or send raw meeting text/feedback to telemetry.
-- Pass 3 score after D5–D6: 10/10. The journey now covers first-run reassurance, safe review/consent, explicit completion outcomes, and a user-controlled local feedback loop for repeat use.
+- D6 — Proposal feedback and reuse. Original design approval: A, add optional local feedback, and B, retain narrow preferences for future runs. Later superseded for the first useful release by RED1: defer feedback controls and preference reuse to `TODOS.md`; collect and apply no feedback in M3. If revisited later, retain the original constraints: scoped structured local preferences, view/edit/delete controls, no broad memory or model-weight training, and no raw content/feedback in telemetry.
+- Pass 3's 10/10 score after D5–D6 is historical and predates RED1; the current journey excludes feedback from the first useful release.
 
 ### Pass 4: AI Slop Risk
 
@@ -852,7 +860,7 @@ None.
 - D17 — Phone navigation. Actual answer: A, scrollable labeled tabs. Accepted update: keep the existing labeled tabs in a horizontally scrollable navigation area on phone widths; preserve the active label/indicator and do not replace destinations with icons alone.
 - D18 — Keyboard tab behavior. Actual answer: A, standard accessible tabs. Accepted update: implement the standard tablist/tab/tabpanel keyboard pattern with visible focus; Tab enters the active tab/panel, arrow keys move between tabs, and Home/End reach the first/last tab.
 - D19 — Screen-reader status updates. Actual answer: A, polite status plus blocking alerts. Accepted update: announce routine sync/progress/results through a polite live status, use assertive alerts only for blocking errors, include provider/phase in status text, and never automatically announce private message content or raw excerpts.
-- D20 — Mobile touch targets. Actual answer: A, minimum 44×44px for all touch targets. Accepted update: navigation, proposal actions, consent controls, feedback, and disclosure affordances must each provide at least a 44×44 CSS-pixel target on touch layouts.
+- D20 — Mobile touch targets. Actual answer: A, minimum 44×44px for all touch targets. Accepted update: navigation, proposal actions, consent controls, and disclosure affordances in the current scope must each provide at least a 44×44 CSS-pixel target on touch layouts; any later reapproved feedback controls must meet the same requirement.
 - D21 — Text and contrast baseline. Actual answer: A, 16px body minimum and 4.5:1 normal-text contrast. Accepted update: body/proposal/source/consent copy is at least 16px; all normal text including button labels meets 4.5:1; adjust only failing token/text pairs; status meaning must not rely on color alone. Current measurements show white on `--accent` at 3.22:1 and `--red` on `--panel-2` at 4.22:1, so those pairs need adjustment. Provide a visible focus indicator with at least 3:1 contrast against adjacent surfaces.
 - Pass 6 score after D16–D21: 10/10. Responsive layout, labeled navigation, keyboard operation, screen-reader announcements, touch targets, text size, and measurable contrast criteria are specified.
 
@@ -882,45 +890,755 @@ None.
 - The existing dashboard has a Run & Live Trace workspace, four-tab navigation, status strip, buttons, tables, approval surfaces, and Cloud Egress Ledger; extend those surfaces rather than adding a top-level tab.
 - `src/agento/api/static/index.html` already supplies dark CSS color roles, status colors, and monospace treatment. Reuse them, bundle IBM Plex Sans locally, and scope the new 8/12/16/24/32px spacing rhythm to the coordinator workspace.
 - `LocalOpenAICompatProvider` and loopback Ollama configuration already exist for the System 2 local LLM tier. System 1 (`system-one`/MiniCPM5) needs a verified local endpoint or dedicated adapter before it can serve as the fast decision tier.
-- The existing approval, taint, quarantine, and egress boundaries remain authoritative. The coordinator adds read-only MCP adapters and its own explicit local preference record; it must not create parallel policy systems or broaden memory/telemetry.
+- The existing approval, taint, quarantine, and egress boundaries remain authoritative. The coordinator adds read-only MCP adapters; a local preference record is deferred under RED1 and must not be added to the first useful release.
 - The approved workspace order, states, accessibility requirements, and consent behaviors are defined above; no visual mockup was generated because image generation was unavailable.
 
 ### Design Review Completion Summary
 
 - Focus: all seven requested design dimensions; review completed text-only.
 - Scores: Information Architecture 8/10; Interaction State Coverage 8/10; User Journey 10/10; AI Slop Risk 10/10; Design System Alignment 10/10; Responsive & Accessibility 10/10; Unresolved Design Decisions 10/10 for explicit decisions or safe deferrals.
-- Approved design deltas: proposal-first grouped workspace and task-specific headings; in-app read-only MCP setup with no direct-API fallback; a cheapest-passing local cascade using System 1 (`system-one`/MiniCPM5) for validated cases and loopback System 2 Ollama/Qwen only for cases needing more deliberate reasoning; transparent cost disclosure and approval for positive charges; explicit loading/empty/error/success/partial states; local editable/deletable feedback preferences; scoped font, color, spacing, responsive, keyboard, screen-reader, touch, and contrast requirements.
+- Approved design deltas: proposal-first grouped workspace and task-specific headings; in-app read-only MCP setup with no direct-API fallback; a cheapest-passing local cascade using System 1 (`system-one`/MiniCPM5) for validated cases and loopback System 2 Ollama/Qwen only for cases needing more deliberate reasoning; transparent cost disclosure and approval for positive charges; explicit loading/empty/error/success/partial states; scoped font, color, spacing, responsive, keyboard, screen-reader, touch, and contrast requirements. D6 feedback controls/preferences are deferred from M3 by RED1 and are not current implementation scope.
 - No implementation is authorized by this design review alone. Provider compatibility and quotas, availability rules, the local cascade benchmark, reliable cost sources, and the task reliability threshold remain prerequisites; the engineering review was refreshed on 2026-12-27 against the MCP-only design.
 - Privacy wording in `README.md` must be reconciled with exact-payload one-use cloud consent while preserving the `LOCAL_ONLY` invariant.
 
 ### Design Implementation Handoff
 
 - **DUI1 — Coordinator workspace:** Implement the proposal-first Run & Live Trace flow with the approved section order, task-specific headings, explicit loading/empty/error/success/partial states, and responsive/accessibility behaviors. Use the cheapest validated model tier, disclose its expected cost, request approval for positive charges, and escalate locally only when justified. Depends on the coordinator and egress contracts (C1–C7).
-- **DUI2 — Provider setup and sync status:** Add in-app MCP connection setup and per-source phase/freshness/error states. Show read-only scope and last reconciliation, not provider counts or content; unsupported providers remain disconnected with no API fallback. Blocked on U1/U2.
-- **DUI3 — Local feedback controls:** Add optional used/adjusted/not-useful feedback with view/edit/delete controls backed only by scoped structured local preferences. Blocked on coordinator data model review; no raw content or feedback enters telemetry/cloud payloads.
+- **DUI2 — Provider setup and sync status:** Add in-app MCP connection setup and per-source phase/freshness/error states. Before connection, show the selected server's publisher/source, pinned version and launch command, provider read-only scope, readable data, and server-owned token storage; make clear the local server is trusted and its own network traffic is not restricted by Agent0. Show last reconciliation, not provider counts or content; unsupported providers remain disconnected with no API fallback. Blocked on U1/U2.
+- **DUI3 — Local feedback controls (deferred under RED1):** Do not include used/adjusted/not-useful feedback or preference reuse in the first useful release. Revisit after coordinator workflow and evaluation evidence; if later approved, use view/edit/delete controls backed only by scoped structured local preferences, with no raw content or feedback in telemetry/cloud payloads.
 - **DUI4 — Scoped visual/accessibility tokens:** Bundle IBM Plex Sans locally; apply the meeting-workspace-only 8/12/16/24/32px scale; adjust the failing accent and red text pairs; verify focus contrast, 16px body text, 44px touch targets, keyboard tabs, and live status announcements.
 - These are design handoff tasks, not replacements for engineering tasks T1–T11. The persisted task handoff is `tasks-design-review-main-20261227.jsonl`.
+
+## CEO Review
+
+Review depth: implementation-ready. The user’s clarification after the mode question—“I want to eventually extend this system to implement a personal assistant that can do things beyond just scheduling, likely spawn specialized agents for tasks based on task”—is recorded as the long-term direction and interpreted as selecting SCOPE EXPANSION. This selects the review lens only; it does not approve any scope addition.
+
+### Step 0: Premise, reuse, and future
+
+**0A — Premise challenge.** The concrete problem is coordinating one user’s email and calendar changes into explainable, conflict-aware meeting suggestions without exposing private data or spending silently. The design directly targets that workflow; the cost of doing nothing is continued manual coordination and reliance on a general assistant, but the frequency and time cost are not measured. The builder’s learning goal is explicit in the problem statement, so lack of market validation is not a blocker for this personal project. External landscape search was unavailable; this assessment uses repository evidence and first principles.
+
+**0B — Existing code leverage.** Reuse the current `ToolRegistry`, `PolicyGate`, `CloudEgressGate`, monotonic session-taint repository method, tool-less quarantine boundary, SQLite repository, model-call cost/latency records, FastAPI app lifecycle, and existing dashboard. None is an email/calendar connector or durable sync worker: no such provider tools are registered, `AppContainer.start()` only opens the database, and no MCP client or worker exists. Extend the existing egress gate rather than creating a parallel privacy boundary; replace the URL-only quarantine result contract rather than treating it as email/event-ready. Current code writes each repository operation with separate commits, and the cloud gate stores the serialized raw body before dispatch, so C5/C7 and D11/D13 require schema, migration, transaction, API, and UI changes rather than documentation alone.
+
+**0C — Dream state mapping.**
+
+```text
+CURRENT                         THIS PLAN                         12-MONTH IDEAL
+Local personal-agent kernel     Read-only, explainable             Personal assistant that
+with no email/calendar          meeting coordination with           routes each task to a
+connectors or worker            local-first models and explicit     suitable specialist,
+                                per-request cloud consent           under shared privacy,
+                                                                   cost, audit, and approval
+                                                                   boundaries
+```
+
+The plan is a useful first capability and can teach the right privacy and reliability boundaries. It does not yet demonstrate that a general task router or specialist-agent runtime is needed; that should be an explicit, separately decided expansion rather than an implicit consequence of the coordinator.
+
+**Existing evidence and limits.** At audit start the repository was clean on `main`, tracking `origin/main`, with no open PRs or stashes and no source-code changes since 2026-12-27. The current worktree has uncommitted documentation changes in this design and `TODOS.md`; no source files are modified. The open design choices remain U1–U6. `ollama list` confirms `qwen3.6:35b-a3b` at 23 GB; it does not show the proposed System 1 model. Current `Settings` defaults differ from the design’s System 2 candidate (`tier0_strong_model` is `qwen3.8:27b`), so runtime configuration must be reconciled before benchmark results can be attributed to the named model. The implementation task list contains at least 20 distinct explicit paths, plus wildcard paths, across T1–T11. No `.gstack/ship-policy.json` exists; the default is one PR per wave. `TODOS.md` contains the approved EXP1 and RED1 follow-ups plus the separate E9 web-page-retention task; no linked issue is identified.
+
+### Remaining system-audit rows
+
+- **Falsification box:** Hypothesis: at least one selected MCP server can provide the required read-only tools and bounded change access. Evidence that kills it: no candidate server exposes the required provider scope or usable read/snapshot contract. Timebox: resolve U1 before M0; if killed, choose another compatible MCP server or keep that source disconnected—never add a direct-API fallback.
+- **Stop reasons:** C1 says authentication failures stop retries until reconnection; C2 disables a source on a missing or changed tool/schema; C4 blocks proposals for incomplete or stale calendars; C5 makes uncertain dispatch `UNKNOWN`. T7 and the failure-mode rows do not name a dedicated assertion that proves authentication failure stops retrying until reconnect, so this is a verification finding for the later error/test sections.
+- **Reporter environment:** Not applicable; this is a design review, not a user-reported incident or a reproduction attempt.
+
+REALITY: falsification-box pass U1 is falsified if no candidate MCP server offers required read-only access; decision is another MCP server or disconnected source, not direct API fallback docs/designs/event-driven-meeting-coordinator.md:56-64
+REALITY: stop-reasons finding C1 authentication failure stops retries until reconnect, but T7 and the failure matrix do not name that assertion test docs/designs/event-driven-meeting-coordinator.md:513-531,666-684,721-724
+REALITY: reporter-environment pass no incident reproduction is claimed; any later runtime failure must be tested on the user's actual Mac before it is ruled out docs/designs/event-driven-meeting-coordinator.md:9-14
+
+### 0E — Mode provenance
+
+The user explicitly selected **SCOPE REDUCTION** from the four-mode menu after the earlier reply about the long-term assistant vision had been interpreted as EXPANSION. That earlier interpretation is superseded. The recommendation was reduction because the roadmap names 20+ implementation paths; this review will propose only individually approved deferrals or cuts. The mode is a review lens and does not itself approve any scope change. EXP1 remains governed by the user's exact answer: defer a separate specialist-agent platform design to `TODOS.md`, with no current runtime scope.
+
+### 0F — 10x direction and pending expansion
+
+Historical framing recorded before the user selected SCOPE REDUCTION; retained as vision only and not an active expansion mandate.
+
+The 10x outcome is a personal assistant that can route distinct tasks to narrowly capable specialists while preserving one visible privacy, cost, audit, and user-approval model. The platonic ideal is a small, composable assistant platform where each specialist has a typed task contract, least-privilege capabilities, explicit data and model policy, durable and observable handoffs, and an easy-to-understand user result. The meeting coordinator would be one specialist, not a bespoke orchestration island. This is a direction, not evidence that the whole runtime belongs in the current milestone.
+
+### Scope decision ledger
+
+| ID and owner | Contract and evidence | Current | Proposed | Status | Exact approval and scope |
+|---|---|---|---|---|---|
+| EXP1 — User | Whether task-routed specialist-agent architecture belongs in the current coordinator plan; user’s 2026-12-28 clarification; current design excludes delegation under NOT in scope. | Delegation is not part of this milestone; long-term intent is to extend beyond scheduling. | A) Add a shared specialist-agent foundation to this plan; B) defer a separate platform design to `TODOS.md`; C) keep it as vision only, with no TODO. | deferred | User answered “B) Defer to TODOS.md”; defer a separate platform design until coordinator workflow/evaluation evidence; no current implementation scope; recorded in `TODOS.md`. |
+| RED1 — User | Whether the optional feedback/preferences feature belongs in the first useful release; D6, C6/M3, DUI3, and success criteria currently include explicit local feedback. | Optional feedback is approved for the coordinator and stays local/user-manageable. | A) Defer feedback controls and preference reuse to `TODOS.md`; B) keep them in the first useful release. | deferred | User answered “defer” to D2; move feedback controls and coordinator-specific preference reuse out of M3, collect/apply no feedback in the first useful release, and track the follow-up in `TODOS.md`. |
+| SEC1 — User | Whether local MCP subprocess network traffic must be constrained; C2 approves local stdio, read-only scopes, and version pinning, but not process egress controls. | No OS-enforced destination allowlist is specified; U1 has no selected server yet. | A) Require OS-level per-server allowlisting; B) trust the explicitly pinned server after disclosure; C) keep sources disconnected until a candidate's provenance/outbound behavior is reviewed. | approved | User answered “trust”; trust the exact pinned local server as the integration boundary, disclose publisher/version/launch command/scopes/data access before connection, and do not claim OS-level egress enforcement. |
+| RET1 — User | Meaning of D11/D13 retention after replacing a SQLite row; `src/agento/storage/db.py:34` enables WAL, while C7 names `secure_delete` but no WAL/backup policy. | Logical active DB/API deletion; best-effort WAL checkpoint; external backups, snapshots, and residual bytes excluded. | A) Define logical active-database deletion with best-effort WAL checkpointing and no claim about backups/snapshots; B) require encrypted storage and an explicit backup/crypto-erasure policy before data ingestion. | approved | User answered “logical” to D4. Define “scrubbed” as active DB/API replacement after commit; attempt a best-effort WAL checkpoint, expose checkpoint failures without claiming forensic erasure, and explicitly exclude external backups/snapshots/residual bytes. Verify active state, checkpoint result, and crash/retry. |
+| HINT1 — User | C1 coalesces same-source requests and allows one active sync, but did not specify what to do with a new hint received during that sync; U2's reconciliation interval is still open. | A mid-sync hint sets a per-source dirty flag and triggers exactly one follow-up after the current sync completes; no overlap, stale until success. | A) Latch dirty state and run one coalesced follow-up after the active sync; B) keep the source stale and wait for its next scheduled reconciliation. | approved | User answered “A) Run one coalesced follow-up (recommended)” to D5. Preserve one active sync; coalesce all mid-run hints into one follow-up, and block proposals until that sync succeeds. |
+
+## currentDecision (EXP1)
+Commitment comparison:
+
+| Commitment | Source/approval or pending | Current | A | B | C |
+|---|---|---|---|---|---|
+| Specialist-agent runtime in this milestone | Pending; user’s 2026-12-28 long-term direction does not itself authorize current implementation scope | Not in scope | Add a shared task router, specialist registry, typed task/capability contracts, delegation lifecycle, and shared privacy/cost/audit behavior | No runtime now; record a separate future platform design task with its dependency on coordinator evidence | No current commitment or TODO; retain only the 12-month vision |
+| Current coordinator behavior | Prior approved design and E1–E9; unchanged by this question | Read-only grouped coordinator, no delegation or autonomous writes | Preserved; no external-write authority is added | Preserved | Preserved |
+| Reuse and verification | Existing registry/router/taint/approval/audit boundaries; tests for task isolation and lifecycle do not exist | Reuse current boundaries for coordinator only | Reuse those boundaries, with new cross-agent isolation, handoff, failure, and audit tests | Reuse current boundaries as future design inputs; no implementation tests now | No new code or tests |
+
+Question: D1 — EXP1: Should task-routed specialist agents be added to the current meeting-coordinator plan, deferred, or omitted?
+Project: Agent0 personal assistant.
+ELI10: You want Agent0 eventually to do more than schedule meetings. The choice is whether to build the shared specialist-agent foundation now, save it as a future task, or keep it only as a direction.
+Stakes: Building it now could shape the coordinator into a reusable assistant platform, but adds a new orchestration and security surface before the first workflow is validated. Deferring preserves the current milestone while keeping the future direction discoverable; skipping avoids backlog scope but does not schedule it.
+Recommendation: B, defer the platform design to `TODOS.md`, because the user said “eventually” and the current roadmap already spans at least 20 explicit paths. A separate design after the coordinator has real workflow and evaluation evidence avoids prematurely standardizing delegation while preserving the stated ambition.
+Note: options differ in kind, not coverage — no completeness score.
+Header: Specialist-agent scope
+A) Add to this plan
+Add a shared task router and specialist registry to the current roadmap, with typed task/capability contracts, delegation lifecycle, and shared privacy/cost/audit behavior; do not add autonomous external writes. Effort XL, risk high; it reuses existing router, registry, taint, and approval boundaries and requires isolation, handoff, failure, and audit tests; ✅ makes the coordinator a planned first specialist; ✅ aligns current architecture with the stated assistant direction; ❌ adds orchestration and security scope before the first workflow is validated.
+B) Defer to `TODOS.md` (recommended)
+Record a separate future platform-design task, gated on coordinator workflow and evaluation evidence; leave the current roadmap and runtime unchanged. Effort S to record and track, risk low; reuse current coordinator and policy boundaries as future inputs and verify at that later design gate; ✅ preserves the user’s long-term direction; ✅ avoids abstractions without a demonstrated second task; ❌ delays a shared agent runtime until after the coordinator produces evidence.
+C) Keep as vision only
+Do not add a current-plan commitment or TODO; retain specialized agents only in the 12-month vision. Effort S (zero implementation work), risk low; no new code is reused and no implementation test is added; ✅ keeps the current plan and backlog smallest; ✅ avoids committing to an unvalidated architecture; ❌ leaves the future direction without an explicit owner or scheduled revisit.
+
+### EXP1 outcome
+
+Actual answer: B) Defer to `TODOS.md` (recommended).
+Accepted disposition: the meeting-coordinator roadmap and runtime remain unchanged; a separate specialist-agent platform design is deferred until the coordinator has workflow and evaluation evidence. This does not authorize implementation of agent spawning or delegation.
+
+## currentDecision (RED1)
+Commitment comparison:
+
+| Commitment | Source/approval or pending | Current | A | B |
+|---|---|---|---|---|
+| Feedback controls and preference reuse | D6 approved optional explicit feedback; RED1 is resolved by the user's D2 answer, recorded below | In the M3 first useful release | Defer as a separate follow-up; no feedback collected in the first release | Implement the approved local feedback loop in M3 |
+| Meeting proposal workflow | Existing approved coordinator scope | Keep source-linked suggestions, freshness, privacy controls, and local interpretation | Unchanged | Unchanged |
+| Feedback data handling and proof | D6 requires user-manageable local structured preferences | Local-only, view/edit/delete; focused persistence and reuse tests required | No feedback record or reuse path in M3; document later verification in `TODOS.md` | Add scoped persistence, controls, reuse path, and focused tests |
+
+Question: D2 — RED1: Should optional local feedback and coordinator-specific preference controls ship with the first useful release, or be deferred?
+Project: Agent0 personal meeting coordinator.
+ELI10: The approved design adds buttons for marking a suggestion useful, adjusted, or not useful, then lets the user manage those local preferences. This is not needed to produce the first meeting suggestions.
+Stakes: Keeping feedback now adds persistence, UI, prompt-context, deletion, and test work before the core coordinator is validated. Deferring means the first release will not adapt suggestions from user feedback.
+Recommendation: A, defer the feedback loop to `TODOS.md`, because it is optional and separable from the first source-linked meeting proposal, while its local preference lifecycle adds independent storage and UI behavior.
+Note: options differ in kind, not coverage — no completeness score.
+Header: Feedback scope
+A) Defer to `TODOS.md` (recommended)
+Move feedback controls and coordinator-specific preference reuse out of M3; revisit after the core workflow and evaluation provide evidence. Effort S now (zero implementation work), risk low; reuses the later coordinator/evaluation evidence and requires a separately approved follow-up; ✅ keeps the first release focused on reliable suggestions; ✅ avoids collecting preference data before its value is demonstrated; ❌ suggestions will not adapt to explicit feedback in the first release.
+B) Keep in the first useful release
+Implement the approved used/adjusted/not-useful controls and user-managed local preferences in M3. Effort M, risk medium; reuses the existing dashboard and repository patterns and requires CRUD, reuse, and deletion tests; ✅ preserves the user's approved feedback loop; ✅ lets the user shape later suggestions without cloud telemetry; ❌ adds persistence, UI, prompt-context, and lifecycle work before the core workflow is validated.
+
+### RED1 outcome
+
+Actual answer: A) Defer to `TODOS.md`; the user answered “defer” to D2.
+Accepted disposition: remove feedback controls and coordinator-specific preference reuse from M3 and the first useful release. Do not collect or apply user feedback there. Track the future feature in `TODOS.md`, gated on coordinator workflow and evaluation evidence. All other approved scope, including the read-only meeting workflow and model/cost/privacy constraints, remains unchanged.
+
+### Prior 0G expansion scan (historical; not governing)
+
+The only high-value candidate identified is the user-stated specialist-agent platform direction (EXP1). It is deferred by the user's answer; no other adjacent capability earned a separate proposal. This decision does not change the read-only coordinator scope.
+
+### 0G — Scope reduction
+
+The approved roadmap is already phased: M3 is the first useful release; M4 adds approved cloud access and M5 evaluates outcomes. The user deferred RED1, the optional feedback loop, from M3 to `TODOS.md`. No other cut is proposed; required privacy, read-only provider access, deterministic availability, local cascade validation, and source-linked proposal behavior remain protected.
+
+### Section 1: Architecture Review
+
+The accepted baseline remains the read-only, personal meeting coordinator. EXP1 and RED1 are deferred; U1–U6 are still prerequisites, not approved defaults. This is a review of the design, not implementation evidence.
+
+**Dependency graph**
+
+```text
+Browser UI
+  -> LocalhostSecurityMiddleware
+  -> FastAPI routes / AppContainer lifecycle
+       -> SyncWorker (new, one process, per-source coalescing)
+            -> MCP client (new; local stdio server per configured source)
+                 -> provider read-only scope
+            -> C4 normalization / availability (new pure rules)
+            -> SQLite repository (new migrations, sync state, work items)
+       -> Coordinator (new)
+            -> tool-less local quarantine (adapt existing URL-only boundary)
+            -> deterministic checks
+            -> System 1 local model for validated task classes
+            -> System 2 local model only for out-of-profile/invalid results
+            -> prepared cloud request only after exact preview + user consent
+                 -> CloudEgressGate (extend existing mandatory LLM egress boundary)
+                 -> egress ledger / budget reservation / UNKNOWN recovery
+```
+
+**Before → after coupling**
+
+```text
+Before:
+FastAPI -> AppContainer -> SQLite / ToolRegistry / Router / Quarantine / CloudEgressGate
+ToolRegistry -> in-process tools
+
+After:
+FastAPI lifecycle -> SyncWorker -> MCP client/processes -> SQLite sync/work-item state
+Coordinator -> C4 availability + typed quarantine -> local model cascade
+Coordinator -> prepared request -> consent -> existing CloudEgressGate -> provider
+```
+
+This reuses the existing FastAPI lifecycle, SQLite repository, monotonic taint, model router, local quarantine intent, and cloud egress chokepoint. It does not need a broker or second workflow engine. New coupling is justified by durable per-source reconciliation and consent-bound dispatch, but the coordinator must not register MCP tools into `ToolRegistry`; C2 explicitly forbids exposing them to a model.
+
+**Data-flow paths**
+
+```text
+Provider change hint / periodic sync
+  -> MCP allowlist + typed/size validation
+  -> canonical C4 event or email work item
+  -> one SQLite transaction: normalized state + work item + cursor/snapshot
+  -> complete unchanged snapshot: NoChange, zero model calls
+  -> changed item: deterministic availability -> proposal gate
+
+Nil/missing or malformed item -> source/item incomplete; do not advance cursor or propose
+Empty complete snapshot -> compare/delete only after every page succeeds
+Partial fetch / MCP error / timeout -> preserve old snapshot/cursor; mark stale; back off
+```
+
+```text
+Changed email text -> typed tool-less quarantine -> deterministic/local interpretation
+  -> nil/invalid content or extractor refusal/failure: explicit incomplete; no proposal
+  -> empty content: explicit empty/no-facts result; never a success-shaped proposal
+  -> valid facts: source-linked coordinator proposal
+  -> local model unavailable: explicit incomplete; never silently use cloud
+  -> validated out-of-profile task: System 2 local fallback; no model tools
+```
+
+```text
+Cloud candidate -> immutable prepared request -> exact payload/provider/model/cost preview
+  -> deny, changed request, expired preview, unknown quote, or replay: zero provider calls
+  -> approve once -> atomic consent consume + quote reservation + DISPATCHING
+  -> response: settle actual cost and scrub body
+  -> timeout/crash with uncertain delivery: UNKNOWN, full quote reserved/spent, no retry
+  -> nil/empty request: reject before preview/dispatch; show explicit invalid/incomplete state; zero provider calls
+  -> definite provider error: FAILED task outcome; charge certainty tracked separately
+```
+
+**State boundaries**
+
+```text
+Source: DISCONNECTED -> CONNECTING -> SYNCING -> FRESH
+                                |          |--hint--> DIRTY (proposals blocked)
+                                |                    -> one FOLLOW-UP -> SYNCING
+                                |                    |-> success -> FRESH
+                                |                    |-> failure -> STALE -> BACKOFF -> SYNCING
+                                |          |-> STALE -> BACKOFF -> SYNCING
+                                |          |-> AUTH_ERROR -> RECONNECT_REQUIRED
+                                |          |-> TOOL/SCHEMA_CHANGED -> DISABLED_FOR_REVIEW
+
+Work item: PENDING -> PROCESSING -> DONE
+                         |             (run + proposal + DONE commit atomically)
+                         |-> INCOMPLETE
+                         |-> crash -> PENDING on startup
+
+Cloud: PREPARED -> DISPATCHING -> COMPLETED
+   |                    |-------> FAILED (task outcome; charge certainty tracked separately)
+   |                    |-------> UNKNOWN (may have been delivered; never auto-retry)
+   |-> DENIED / EXPIRED
+```
+
+The plan's atomic cursor/work-item commit prevents a committed cursor from outrunning stored work. The single-process lock prevents concurrent Agent0 instances from racing recovery or scrub. Invalid transitions requiring tests include advancing a cursor after partial fetch, completing a work item without its proposal/run, reusing consumed consent, and retrying UNKNOWN.
+
+**Production shape and failure boundaries**
+
+- **Single points of failure:** the Agent0 process and SQLite file stop all sync when unavailable; recovery is on next startup. A failing MCP process disables only its source. Provider auth revocation blocks that source until user reconnection. There is no multi-host availability claim.
+- **10x/100x:** at 10x volume, provider quotas and serial local interpretation can grow the work queue; at 100x, full-window snapshots, SQLite's single-writer path, and one-process worker become the first limits. M0/M1 still need provider page/time/size bounds. No performance target is claimed until U1–U3 are measured.
+- **Rollback:** code can be rolled back after stopping the worker; schema migration needs a versioned recovery path. D13's successful payload scrub is intentionally irreversible; rollback may restore the UI/code but cannot restore scrubbed payloads. An interrupted migration must be atomic/retryable and must not serve raw rows as scrubbed.
+- **API security:** current API routes use `LocalhostSecurityMiddleware` (`src/agento/api/app.py:145-149`); new setup/settings routes must remain behind it and must not echo credentials. T11 does not name its route/method or request/response contract, so the implementer still needs a concrete route and validation contract before coding.
+- **Trust boundary (resolved by SEC1 option B):** a local stdio MCP server is a separate executable that receives provider credentials/data. The user chose to trust the exact pinned server after setup disclosure; Agent0's cloud egress middleware does not govern the subprocess's own network traffic, and no OS-level egress restriction is claimed.
+
+Finding A1: the MCP subprocess trust/egress boundary can undermine the private-data guarantee if a selected server sends returned content to an unauthorized destination. Resolved by SEC1 option B: disclose and trust the exact pinned local server; no process egress restriction is claimed.
+Finding A2: T11's API surface is unnamed. T11 owner must define and test the route, auth behavior, request/response schema, and invalid-input response before implementation; no route is invented in this review.
+
+### Section 2: Error & Rescue Map
+
+The following are planned contracts, not implemented or tested behavior. Exact MCP SDK exception subclasses and provider billing semantics remain unknown until U1/U5 are resolved. Existing code has broad catches: `QuarantineExtractor.extract` catches `Exception` and returns a normal-looking extract (`src/agento/policy/quarantine.py:47-94`); `CloudEgressGate.complete_checked` catches `Exception` and records HTTP 0/cost 0 before re-raising (`src/agento/providers/egress_gate.py:107-109`). T1/T4 must replace those success-shaped paths with typed outcomes.
+
+| Capability / codepath | Trigger and error class | Planned rescue / state | User sees | Required proof |
+|---|---|---|---|---|
+| MCP startup/tool call (T6) | `TimeoutError`; MCP SDK connection/protocol error; auth/permission error; changed or missing tool/schema | Bounded restart/backoff; auth stops calls until reconnect; schema change disables source pending review; no raw output logged | Source-specific error and stale status; other sources continue | Fake stdio server tests for start, timeout, crash, auth stop, changed schema, shutdown |
+| Provider fetch/sync (T7) | HTTP 429/retry hint; network timeout; provider error; invalid/expired cursor; partial page | Honor bounded retry/backoff; full bounded resync into a new snapshot; never advance cursor/snapshot on partial fetch | Explicit sync error/stale source; no proposal from stale or incomplete coverage | Provider-twin tests for 429, partial pages, invalid cursor, restart, duplicate/out-of-order hints |
+| DB transaction/migration (T9/T2) | `sqlite3.Error`, constraint failure, migration failure, `asyncio.CancelledError` | Roll back entire transaction; retry idempotent migration on next startup; do not serve before required scrub completes | Startup/sync error, never a partial success or unsrubbed “clean” record | Kill/error injection around transaction and migration boundaries |
+| Process lock/work recovery (T7/T9) | Lock already held; crash leaves `PROCESSING`; duplicate work key | Refuse second process before DB access; reset abandoned work to `PENDING`; unique source/item/version prevents duplicate run/proposal | Clear “already running” startup error; last sync remains visible | Real subprocess contention and kill/restart tests |
+| Event normalization/availability (T8/T11) | Missing/invalid timezone, interval, status, recurrence expansion, or incomplete calendar | Mark affected source/event incomplete; block proposal; never infer missing data as free | Name affected calendar and required setting/data | C4 fixture per rule, DST boundaries, partial-sync and missing-rule tests |
+| Quarantine/local model (T3/T4) | `httpx.TimeoutException`/provider error; empty response; refusal; malformed JSON; schema-invalid or inconsistent output | System 1 deterministic invalidity may escalate locally to System 2; System 2/refusal/parse failure becomes explicit `INCOMPLETE`; no silent cloud fallback | Incomplete/error state, no proposal | Separate empty, refusal, malformed JSON, invalid schema, timeout, and injected-input tests |
+| Quote/budget reservation (T1) | Unknown/stale price, unverified token bound, output-cap mismatch, budget exceeded, reservation conflict | Fail closed before consent/dispatch; release only a reservation proven unused | Cloud unavailable or over budget, with quote source/reason | Price catalog, bound, concurrent-reservation, and zero-egress tests |
+| Consent/dispatch (T1) | Nil/empty request; denied, expired, changed payload/provider/model/price, replay, concurrent consume, timeout/disconnect, provider error | Reject nil/empty requests before preview or dispatch with explicit invalid/incomplete state; atomic single-use reject before I/O; uncertain delivery is `UNKNOWN`, retains full quote and never auto-retries; only proven unbilled outcomes release reserve | Explicit invalid/incomplete state, refreshed preview, or UNKNOWN/FAILED state and possible-charge warning | Zero-call tests for nil/empty requests and every rejection/crash boundary; provider error with/without known billing |
+| API/UI (T10/T11) | Missing auth, invalid settings, stale proposal, failed sync/migration | Existing middleware rejects unauthorized calls; Pydantic/route validation returns explicit 4xx; failed dependency stays visible, not empty-success | 401/422 or conflict/error state; no credentials echoed | Auth tests plus invalid-input, stale-data, and browser error-state tests |
+
+**Findings and application**
+
+- **A2 (from Section 1):** the new API surface has no route/method contract. Keep the scope unchanged; T11's owner must specify and test the route and schema before implementation.
+- **A3 (stop-reasons test):** C1 already requires authentication failure to stop retries until reconnect, but no named assertion existed. The test matrix and T7 verification above now name that assertion; also cover 429 retry hints. This is a required test for an approved C1 contract, not a new behavior choice.
+- **A4 (LLM rescue distinctions):** T3/T4 now name empty, refusal, malformed, schema-invalid, timeout, and injected-content tests separately. System 1 invalid output may escalate only to local System 2; System 2 failure becomes incomplete and never silently reaches cloud.
+- **A5 (billing classification):** C5's broad phrase “provider returned an error” is insufficient to establish that no charge occurred. Apply C3's stronger rule: release a quote only when provider semantics prove the request was not sent or billed; otherwise retain the full quote and surface possible billing. A returned error may be `FAILED` as a task outcome while still having a nonzero known charge; unknown billing stays reserved/spent.
+
+No behavior is authorized to treat an unknown provider error as zero cost. The C5 state contract must preserve outcome status separately from charge certainty.
+
+### Section 3: Security & Threat Model
+
+| Boundary / threat | Concrete harm | Likelihood / impact | Current mitigation in the plan | Status |
+|---|---|---|---|---|
+| Local MCP server process | A compromised or over-privileged server can send private email/calendar content to an unauthorized host, outside Agent0's cloud egress gate. | Likelihood medium; impact high (private-data exfiltration). | User explicitly accepts the exact pinned server as a trusted integration boundary after disclosure of publisher/source, version, command, scopes, data access, and token storage. Read-only provider scope and Agent0's egress gate do not restrict subprocess network destinations. | Resolved by SEC1 option B; residual risk accepted and must be disclosed. |
+| Cloud model dispatch | Private data or direct spend leaves the machine without current authorization. | Likelihood medium until T1 is implemented; impact high (private-data release/spend). | Exact payload/provider/model/cost preview; one-use session-bound consent; atomic reservation; unknown outcome remains visible; no automatic retry. | Required but unimplemented; T1 must prove the authoritative gate path. |
+| Prompt injection in provider content | Email text or MCP tool descriptions influence tool use or cause unsafe proposals. | Likelihood medium; impact high if the coordinator treats content as authority. | MCP tools are not in `ToolRegistry`; local quarantine has `tools=[]`; outputs are typed/untrusted and size-bounded. Existing quarantine has a broad catch/fallback, which T4 must replace with explicit incomplete status. | Required tests in T3/T4; do not treat heuristic detection as a complete injection defense. |
+| Local API access | Another local webpage/process reads or changes sessions, settings, approvals, or egress history. | Likelihood low with middleware; impact high for private data or approval actions. | `LocalhostSecurityMiddleware` checks host/origin and bearer/cookie authentication; existing auth tests cover API bootstrap. New routes must remain behind the middleware and avoid credential echoes. | No separate scope change; test each new route. |
+| SQLite and retained copies | A user or process with access to the data directory reads content after the logical retention point; WAL/backups may preserve bytes beyond the main table row. | Likelihood medium until retention/migration behavior is tested; impact high (private-data persistence). | D11/D13 replace payloads with digest/metadata; C7 enables `secure_delete`, keeps audit content-free, and requires seeded-text search. RET1 requires a best-effort WAL checkpoint after commit and explicitly excludes external backups/snapshots and residual bytes from the guarantee. | Resolved policy; verify active DB/API state and checkpoint result, and do not claim forensic erasure. |
+| MCP secrets and dependency integrity | A command/version change or overly broad environment exposes provider credentials or executes an unintended server. | Likelihood medium before provider selection; impact high (account access). | Pin exact server command/version; send only required environment; Keychain for Agent0-held secrets; inspect server-owned token storage at setup. | U1 must verify exact package/launch source and required scopes before M0. |
+
+**Trust boundary finding SEC1.** A provider's read-only permission limits writes to that provider, but it does not prevent the local MCP executable from making an unrelated outbound request with content it has read. C2's statement that remote MCP servers add another party does not address the same egress capability in a local subprocess. This is a named unauthorized-send risk, not a general policy concern. The user chose the explicitly disclosed trusted-server boundary rather than OS-level egress enforcement; do not silently add sandboxing or claim the residual risk is mitigated.
+
+## currentDecision (SEC1)
+Commitment comparison:
+
+| Commitment | Source/approval or pending | Current | A | B | C |
+|---|---|---|---|---|---|
+| Network destinations of selected local MCP server | C2/U7 approve local stdio and pinned command/version; SEC1 answer is recorded below | No OS-enforced per-process egress restriction is specified | Require an OS-enforced allowlist for each server before connecting it; allow only selected provider destinations | Treat the exact pinned server as an explicitly user-approved trusted boundary; disclose its publisher/version/scopes and data access during setup | Keep sources disconnected until U1 selects a candidate and its provenance/outbound behavior is reviewed; decide the control after that review |
+| Provider account writes | C2 and approved read-only scope | Read-only scopes; no provider write actions | Unchanged | Unchanged | Unchanged |
+| Coverage and verification | C2 says taint before MCP call; SEC1 concerns the subprocess's own network egress | Agent0's egress middleware does not govern subprocess traffic | Verify an unrelated destination is blocked while provider access succeeds; test fail-closed server startup | Verify only selected pinned command starts, least environment/scope disclosure is shown; no claim that arbitrary egress is blocked | Verify no provider data reaches any candidate before review; add the selected control's test before connection |
+
+Question: D3 — SEC1: Should Agent0 restrict local MCP server network egress, trust the pinned server explicitly, or keep sources disconnected pending a candidate review?
+Project: Agent0 personal meeting coordinator.
+ELI10: Agent0 will give a local MCP program access to private email/calendar data. “Local” means the program runs on your Mac; it does not stop that program from making its own internet connections.
+Stakes: If the program is compromised or over-privileged, it could send private content somewhere besides the selected provider. An OS-enforced network allowlist can reduce that harm but may exclude compatible servers or add substantial macOS integration work.
+Recommendation: A, require per-server outbound allowlisting before connecting a source, because unauthorized transmission of private email/calendar data is a concrete harm. The availability cost is explicit: a server that cannot run under the restriction remains disconnected.
+Note: options differ in kind, not coverage — no completeness score.
+Header: MCP process egress
+A) Restrict MCP server egress (recommended)
+Require an OS-enforced per-server network allowlist before connecting; permit only the selected provider destinations and fail closed if enforcement is unavailable. Effort XL, risk high; reuse the existing source allowlist and taint boundary, and verify allowed provider access plus blocked unrelated destinations; ✅ prevents a local server from freely exfiltrating retrieved content; ✅ makes the privacy boundary enforceable beyond Agent0's LLM gate; ❌ may rule out otherwise compatible MCP servers and adds substantial macOS-specific work.
+B) Trust the pinned local server
+Treat the exact pinned server as an explicitly user-approved integration; show publisher, version, launch command, provider scopes, and data access before connection, without OS network enforcement. Effort S, risk medium; reuse C2's pinning, Keychain, and read-only scopes and test the disclosed identity/permissions; ✅ preserves the broadest compatible server choices; ✅ is the smallest implementation; ❌ a compromised server can still send private content to an arbitrary destination.
+C) Keep sources disconnected pending candidate review
+Do not pass provider credentials or content to any server until U1 selects a concrete candidate and its provenance/outbound behavior is reviewed; choose A or B based on that evidence. Effort M, risk low; zero provider integration work now and verify no data reaches an unreviewed server; ✅ prevents an unverified executable from receiving private data; ✅ avoids committing to macOS isolation without a selected candidate; ❌ delays M0 and still leaves the enforcement choice to a later gate.
+
+### SEC1 outcome
+
+Actual answer: B) Trust the pinned local server; the user answered “trust” to D3.
+Accepted disposition: the exact pinned server is the user's integration boundary. Before connecting, disclose publisher/source, version, launch command, provider scopes, readable data, and server-owned token storage. The coordinator will not implement or claim OS-enforced network egress restrictions; the residual possibility of server-originated exfiltration is explicit.
+
+### Section 4: Data Flow & Interaction Edge Cases
+
+**Input/output shadow paths**
+
+```text
+MCP page/event
+  -> tool-name/schema allowlist
+  -> typed C4 normalization
+  -> bounded page/window
+  -> transaction: event state + work item + cursor/snapshot
+  -> availability gate -> source-linked proposal
+
+nil/missing/wrong type/invalid encoding -> typed incomplete; no cursor advance; no proposal
+empty, complete snapshot -> reconcile; unchanged means zero work/model calls
+oversized page/body -> reject and mark source incomplete; never silently truncate
+partial page/timeout/429/OOM -> rollback/no cursor advance; stale state; backoff
+duplicate/out-of-order hint -> one source sync at a time; preserve a follow-up hint if newer
+DB lock/constraint failure -> rollback state/cursor/work item together
+```
+
+```text
+Email body -> stable source ID/version -> tool-less quarantine -> local intent
+  -> source/version changes while processing -> old result must not replace newer state
+  -> malformed/empty/refusal/invalid schema -> explicit no-facts or incomplete; never a proposal
+  -> valid result -> deterministic availability + freshness recheck -> proposal
+  -> local model error -> visible incomplete; no silent cloud path
+```
+
+```text
+Prepared request -> consent preview -> user action -> atomic consume/reservation
+  -> navigate away/back or double-click -> no dispatch without one current consent
+  -> changed payload/provider/model/price or expired preview -> refresh; zero dispatch
+  -> provider timeout/crash -> UNKNOWN; no automatic retry
+  -> scrub transaction -> digest/metadata -> UI may show “scrubbed” only after commit
+```
+
+**Async ordering invariants**
+
+1. **Sync requests for one source:** invariant is one active sync, and a source known to have changed must not be presented as fresh. HINT1 approves a per-source dirty flag and exactly one follow-up after the active sync completes. Test both orders with a paused provider response: (a) first sync commits before the second hint, (b) second hint arrives during first fetch before commit. In both, preserve one active sync, block proposals while the source is dirty, and verify the single follow-up commits the latest complete provider state.
+2. **Work item versus newer provider version:** invariant is a proposal must not present an older item version as current after a newer version is committed. Pause local inference for version N, commit version N+1, then release N; the fresh UI read must reject/mark N stale and only show an eligible N+1 result. The design has versioned work keys but does not yet name this commit-time freshness check; add the regression to T3/T7.
+3. **Consent versus concurrent approval:** invariant is one dispatch per one-use consent. Exercise two concurrent requests around atomic consumption; only one may reach provider I/O. C5 and T1 already require this invariant.
+4. **Scrub versus API/UI read:** migration/scrub must commit before routes or worker serve; on failure, startup/read path errors rather than displaying a scrubbed empty state. C5/C7 require this ordering; add a browser/API test for migration failure.
+
+**Interaction edge cases**
+
+| Interaction | Edge case | Current handling | Review disposition |
+|---|---|---|---|
+| Connect MCP server | Double click, invalid credentials, restart, server missing/schema changed | C1/C2 source state and read-only setup; exact setup UI remains a planned T6/DUI2 flow | Test idempotent connect, authentication stop/reconnect, and visible setup errors |
+| Sync freshness | Slow provider, offline/restart, partial snapshot, zero events, new hint during active sync | Durable cursor/snapshot, no cursor advance on partial fetch, stale gate, and one coalesced follow-up under HINT1 | Test both HINT1 completion orders; no proposal while source is dirty or stale |
+| Review suggestions | Empty list, large list, data changes while page is open, navigate away/back | D4 has empty/partial/stale states; C4 rechecks on display; list-size/window bounds not fully named | T3/UI must show stale/freshness and never present superseded work as current |
+| Cloud consent | Double click, expired preview, payload change, timeout, browser back | One-use consent, expiry, mismatch block, UNKNOWN/no retry | Preserve; add browser back/navigation assertion that no stale preview dispatches |
+| Backlogged/duplicate work | Duplicate hints or retry after restart | Unique work key, coalescing, one item at a time, startup recovery | Preserve; verify no duplicate run/proposal and eventual latest state |
+
+**Retention decision RET1.** SQLite is configured for WAL (`src/agento/storage/db.py:34`); C7 says `secure_delete` but did not specify checkpointing or backups. The user selected logical deletion from Agent0's active database/API, a best-effort WAL checkpoint after commit, and an explicit exclusion of external backups, filesystem snapshots, and residual bytes from the erasure guarantee.
+
+## Decision record (RET1)
+Commitment comparison:
+
+| Commitment | Source/approval or pending | Current | A | B |
+|---|---|---|---|---|
+| D11/D13 retention | User approved replacing egress payloads after dispatch and scrubbing existing completed rows; C7 enables `secure_delete` | Logical active DB/API deletion; best-effort WAL checkpoint; no guarantee for external backups/snapshots or residual bytes | Guarantee logical deletion from active DB/API, run best-effort WAL checkpoint after scrub, and explicitly exclude external backups/snapshots from the guarantee | Require encrypted storage from first ingestion plus documented WAL/backup handling and crypto-erasure or equivalent before any private content is retained |
+| Product behavior | D11/D13 require scrubbed history and no raw payload in UI | Show retention scope and user-managed backup caveat; mark scrubbed only after transaction commit | Same; show retention scope and user-managed backup caveat | Same user-visible scrub result, but block ingestion until storage and backup policy can meet the stronger guarantee |
+| Verification | T2/T9 currently test active SQLite/API/UI content | Test active DB/API state, checkpoint result, and crash/retry; explicitly do not claim external backup erasure | Test active DB, WAL checkpoint result, crash/retry; explicitly do not claim external backup erasure | Test encryption/key lifecycle, old-row migration, WAL and backup handling, and refusal to start if protection unavailable |
+
+Question: D4 — RET1: Should “scrubbed” mean logical removal from Agent0's active database, or require encrypted storage and a backup/crypto-erasure policy?
+Project: Agent0 local meeting coordinator.
+ELI10: Replacing a database row removes it from the app's normal view, but SQLite's write-ahead log or a backup may still contain older bytes. The design needs to say what the scrub promise covers.
+Stakes: A logical-only promise is much smaller and compatible with the current SQLite design, but someone with access to old files/backups may recover private content. Stronger at-rest/backup controls add setup, migration, key-management, and recovery work and may block ingestion until they are verified.
+Recommendation: A, define logical active-database deletion and state the limit clearly, because the current personal SQLite design cannot promise erasure from user-managed backups or filesystem snapshots. Keep `secure_delete` and best-effort WAL checkpointing, but do not claim forensic erasure.
+Note: options differ in kind, not coverage — no completeness score.
+Header: Local retention guarantee
+A) Logical active-database deletion (recommended)
+After D11/D13 replace active rows, checkpoint the WAL as supported and show “scrubbed” only after the transaction commits; document that external backups/snapshots are outside the guarantee. Effort M, risk medium; reuses T2/T9 and adds checkpoint/crash tests; ✅ keeps the approved retention policy and existing SQLite storage; ✅ makes the promise precise and testable; ❌ old bytes may remain in backups or filesystem snapshots outside Agent0's control.
+B) Require encrypted storage and backup controls
+Before any private data is ingested, require an encrypted-at-rest design with a documented key lifecycle and explicit WAL/backup handling that supports the intended erasure guarantee. Effort XL, risk high; requires storage/key migration and recovery tests; ✅ provides stronger protection against file-level recovery; ✅ makes retention behavior an explicit launch prerequisite; ❌ adds substantial complexity and may block provider integration until backup behavior is controlled.
+
+Actual answer: The user answered “logical” (A).
+Status: approved.
+Accepted scope: define “scrubbed” as logical deletion from Agent0's active database/API; after the scrub transaction commits, attempt a best-effort WAL checkpoint and expose checkpoint failures without claiming forensic erasure; explicitly exclude external backups, filesystem snapshots, and residual bytes from the guarantee. Verify active DB/API state, checkpoint result, and crash/retry behavior.
+History: answer recorded by `gstack-question-log` for `plan-ceo-review-retention` in session `56719-1798515883-31a01276`.
+
+## Decision record (HINT1)
+Commitment comparison:
+
+| Commitment | Source/approval or pending | Current | A | B |
+|---|---|---|---|---|
+| Mid-sync hint behavior | C1 says same-source requests coalesce and at most one sync runs; D12 requires notifications to wake sync and periodic durable-cursor reconciliation; U2 interval remains open | One follow-up runs after the active sync; source stays stale until it succeeds | Latch dirty state during sync and run one follow-up after the current run completes; never overlap source syncs | Do not queue a follow-up; mark the source stale and wait for its next scheduled reconciliation; do not propose until refreshed |
+| Provider request load | Existing C1 backoff and provider retry hints | Reconciliation cadence depends on U2 | At most one extra follow-up for a burst of hints during an active sync | No extra immediate provider request; changes may wait until U2's interval |
+| Verification | T7 | Test both controlled completion orders; prove exactly one follow-up, latest state, and stale gating | Pause/release provider response; prove one follow-up, latest state, and stale gating | Pause/release provider response; prove stale state blocks proposals until scheduled sync succeeds |
+
+Question: D5 — HINT1: If a new provider-change hint arrives during a source sync, should Agent0 run one coalesced follow-up immediately or rely on the scheduled reconciliation?
+Project: Agent0 local meeting coordinator.
+ELI10: Agent0 only has one sync running per provider. If a new email/calendar change arrives while that sync is in progress, the system needs to decide whether to run again right away or wait for the next scheduled check.
+Stakes: Immediate follow-up is fresher but adds provider requests and can hit quotas; waiting is simpler but may leave a source stale until U2's interval. In either case, don't propose based on state known to be stale.
+Recommendation: A, honor the event-driven intent with one follow-up for all hints received during one active sync, without overlapping syncs.
+Note: options differ in kind, not coverage — no completeness score.
+Header: Mid-sync provider hints
+A) Run one coalesced follow-up (recommended)
+Latch a per-source dirty flag for hints received during an active sync, then run exactly one follow-up after it finishes; preserve the one-sync-per-source rule and C1 retry/backoff. Effort S, risk low; reuses existing coalescing and cursor state and verifies both completion orders plus stale-result gating; ✅ catches changes that arrive after the current fetch starts before proposals resume; ✅ bounds a burst to one additional sync; ❌ may consume additional provider quota.
+B) Wait for scheduled reconciliation
+Do not queue an immediate follow-up; keep the source marked stale and block proposals until its next scheduled reconciliation succeeds. Effort S, risk medium; reuses C1's durable-cursor timer and verifies both completion orders plus the stale gate through the U2 interval; ✅ avoids immediate provider requests during bursts; ✅ keeps the sync scheduler simpler; ❌ the latest update may wait through the configured interval.
+
+Actual answer: The user answered “A) Run one coalesced follow-up (recommended).”
+Status: approved.
+Accepted scope: latch mid-sync hints in a per-source dirty flag; after the active sync, run exactly one follow-up for all coalesced hints without overlapping syncs. Keep the source stale and block proposals until the follow-up succeeds. Verify both completion orders and one follow-up.
+History: answer recorded by `gstack-question-log` for `plan-ceo-review-hint-followup` in session `56719-1798515883-31a01276`.
+
+**Section result:** RET1 and HINT1 were resolved by the user's exact choices. Controlled-order tests now cover the coalesced follow-up and stale inference, while browser-back, scrub-before-serve, and nil/empty cloud-input behavior are explicit regression requirements. No further user decision is required.
+
+### Section 5: Code Quality Review
+
+**OK — Boundaries and reuse.** The accepted Shape B uses one coordinator for cross-provider work while provider adapters own wire protocols. C1–C7 reuse the existing `ToolRegistry`, `PolicyGate`, `CloudEgressGate`, SQLite repository, FastAPI lifecycle, and dashboard rather than creating duplicate approval, egress, or quarantine systems. The design keeps normalized C4 values and deterministic availability rules separate from provider responses and local model interpretation.
+
+**OK — Error and input handling.** The plan identifies the existing success-shaped broad catches in `CloudEgressGate.complete_checked` and `QuarantineExtractor.extract`; T1/T4 replace them with explicit outcomes and tests. C1/C2/C4 cover absent or changed tools, partial syncs, invalid data, and incomplete availability without turning failures into proposals.
+
+**Finding — stale scope prose.** Older D6 passages still described feedback/preferences as current M3 behavior after RED1 deferred them. Applied the exact RED1 answer: corrected the design journey and completion summary to state that M3 collects and applies no feedback; the older test matrix is reconciled in Section 6.
+
+**Implementation verification remains open.** No new source methods exist to inspect for duplication or cyclomatic complexity. T3 owns `MeetingCoordinator.handle_change`; implementation review must keep provider protocol, normalization, deterministic availability, and model interpretation in their stated boundaries, and refactor any method that branches more than five times. This is not a request to add an abstraction before code demonstrates the need.
+
+**Section result:** 1 plan-consistency issue found and corrected; no implementation-level quality finding can be verified before code exists. No new test or implementation task is introduced here.
+
+### Section 6: Test Review
+
+**Finding — stale coverage inventory.** The original test diagram still counted the deferred feedback flow. Applied RED1 by removing that test target. The original coverage classifier does not define whether that item belongs to the code-path or user-flow denominator, so its 3/17 baseline and percentages are preserved as pre-RED1 historical data and explicitly not presented as current coverage. Feedback is not a first-release test target.
+
+**Required regression proof and assertion map**
+
+| Requirement | Test layer and observable assertion (rejects) | `no_claim` |
+|---|---|---|
+| MCP boundary and bounded inputs | Fake-stdio integration: only the pinned server and allowed tool/schema are used; failed taint latch prevents a tool call, while schema drift or responses over the provider-derived size bound stop downstream processing, model calls, and proposals. (Rejects calls to changed tools, raw-result logging, and oversized accepted inputs.) | SEC1 explicitly leaves the subprocess's own network egress unrestricted; fake server tests do not prove otherwise. |
+| Sync, cursor, and work-item ordering | SQLite/provider-twin integration plus controlled pause/release points: cursor, snapshot, changes, and work items commit atomically; duplicate hints do not duplicate work; HINT1's mid-sync hint causes exactly one follow-up; a dirty/stale source cannot produce a proposal; a result for version N cannot replace committed version N+1. (Rejects lost changes, cursor advance on partial fetch, duplicate proposals, and stale results.) | Provider-twin behavior proves the specified adapter contract, not external provider reliability or undocumented cursor semantics. |
+| Availability and proposal gate | Unit fixtures for every C4 row, including half-open boundaries, canceled/declined/free/tentative/all-day events, missing zones, recurrence completeness, DST, and missing user rules. Assert an incomplete or conflicting calendar yields no reliable proposal. | Fixture correctness does not prove a selected provider expands real recurring events correctly; U1/U4 remain prerequisites. |
+| Local model cascade | Sanitized eval compares System 1-only, System 2-only, and the routed cascade on the same labeled clear, ambiguous, conflict, and incomplete cases; assert only validated classes use System 1, out-of-profile or deterministic-invalid output escalates locally, and either tier's refusal/empty/invalid failure cannot create a proposal or cloud request. Measure task correctness, missed/unnecessary escalation, latency, and peak memory. | The fixture set does not establish general task reliability or M3 Max performance; U3/U6 remain open gates. |
+| Cloud consent and dispatch | Gate/API tests plus Playwright: previewed payload/provider/model/cost exactly match the prepared request; positive cost has explicit approval; denial, mutation, expiry, replay, and concurrent consume make zero provider calls; one approved request dispatches once; uncertain delivery is `UNKNOWN` and never retried automatically. | Provider acceptance and actual billing are not proven by a fake provider; tests make no live paid call. U5 and explicit per-request consent still govern live use. |
+| Retention and migration | SQLite/API/UI integration: after commit, active rows and responses contain digest/non-content metadata, not raw payload; migration interruption is retryable and history is unavailable until scrub completes; assert the best-effort WAL checkpoint outcome and the selected failure handling. | Does not prove erasure from external backups, filesystem snapshots, or residual bytes; RET1 explicitly excludes them. |
+| User-visible states and accessibility | Playwright/system checks cover loading, empty, error, success, and partial states; changed-calendar stale state; expired-preview browser-back; migration failure versus empty history; keyboard tabs, focus, live announcements, touch size, text size, and contrast. (Rejects stale consent dispatch, success-shaped empty UI, and inaccessible approved controls.) | Browser automation alone does not establish usability with real assistive technology; run the specified manual keyboard/screen-reader check before release. |
+
+**Test ambition.** The 2am confidence test is a real Agent0 subprocess with fake stdio/provider endpoints, killed at each C1/C5/C7 commit boundary, then restarted to prove no lost cursor, duplicate proposal, silent retry, or misleading retention state. Hostile QA changes the event version while inference is paused, mutates the preview after approval, double-clicks, navigates back after expiry, returns partial/oversized provider data, and changes an MCP schema. The chaos test combines provider timeout, process termination during sync/migration/dispatch, and restart; every resulting state must be stale, retryable, or explicitly `UNKNOWN`, never a success-shaped proposal.
+
+**Pyramid and determinism.** Keep many pure C4/validation/unit tests, fewer SQLite/provider-twin integration tests, and a small set of Playwright/system flows. Use fake clocks, gated futures, and fake providers instead of sleeps, randomized order, or live services; run sanitized model evaluation separately on the target hardware.
+
+**LLM evaluation instructions.** No repository `CLAUDE.md` exists, so there are no project-specific prompt-eval file patterns or prescribed suites. T3/T5's sanitized fixture evaluation is required; compare System 1-only, System 2-only, and routed behavior on identical cases, and do not treat a green fixture run as a validated reliability threshold.
+
+**Section result:** 3 test-plan gaps found and corrected: removed the deferred feedback target and labeled its unrecomputed baseline historical; added the required ordering, boundary, migration/navigation, and accessibility assertions to the existing tasks; and supplied observable assertions with explicit `no_claim` boundaries. No new behavior or TODO is proposed.
+
+### Section 7: Performance Review
+
+**OK — Workload and concurrency.** This is a single-user local app. C1 keeps one sync per source and interprets one work item at a time; retries are bounded, unchanged snapshots do not invoke a model, and U2 will set cadence after provider/quota research. No multi-user throughput or p99 SLA is claimed. U3 already requires measuring local task latency and peak memory on the target Mac.
+
+**Finding — aggregate bounds and query plans are not yet concrete.** C1 compares complete provider snapshots and C2 requires response size limits, but per-page limits alone do not bound a multi-page search window, and the planned due-work/event lookups do not name indexes. Applied without changing scope: T6/T7 must derive per-page and aggregate size bounds from the selected MCP provider contract; an over-limit or incomplete snapshot leaves the source stale/incomplete and does not advance its cursor. T9 must index the due-work and source/window lookup paths and verify the plans with maximum-sized fixtures. Do not truncate silently or retain an unbounded page set in memory.
+
+**10x/100x behavior.** At 10x the expected personal workload, the serialized local interpretation queue and provider reconciliation calls are the first bottlenecks; backlog should remain visible while stale sources remain ineligible for proposals. At 100x, full-window snapshots and SQLite write contention are the first risks; the aggregate bounds and query-plan checks above prevent unbounded work, and unresolved saturation must fail stale/incomplete rather than return outdated suggestions. This is a risk analysis, not a capacity claim.
+
+No ORM-backed traversal is planned, so no ORM N+1 path is identified. Durable snapshots avoid repeated model calls; no extra caching layer is justified for private event data. Existing tasks specify backoff, sequential item processing, and client lifecycle, but exact provider page caps, search-window size, and performance measurements remain dependent on U1/U2/U3.
+
+**Section result:** 1 performance-design gap found and assigned to existing T6/T7/T9; no new task, scope change, or user decision is required.
+
+### Section 8: Observability & Debuggability Review
+
+**Finding — source-level progress was persisted but not tied to diagnosable transitions.** C1 already stores last attempt/success, next due time, consecutive failures, and last error category; C3/C5/C7 retain quote, delivery, run, and content-free audit state. Added a local transition log contract: opaque source/work/run IDs when applicable, route/action category for setup/settings/auth outcomes, phase, attempt, duration, outcome, error class/category, and next retry, with no provider text, credentials, or raw model output. Use those IDs to follow sync → work item → run/proposal → consent/egress result.
+
+**Metrics and dashboard.** The existing Run & Live Trace and Cloud Egress Ledger are the day-one dashboards. Show per-source freshness, last success, stale/dirty/error state, retry guidance, model/latency/task outcome, quoted and actual cost, and `UNKNOWN` delivery separately. Do not expose provider message/event content or add external telemetry. The logged error categories and durable state allow reconstruction of transitions, but RET1 intentionally prevents reconstruction of the scrubbed private payload.
+
+**Alerts and runbooks.** For this single-user local application, actionable in-app warning/error states are the alert channel; no pager or separate admin UI is justified. Auth stop, changed MCP schema, stale source, unknown/possible charge, migration failure, and WAL checkpoint failure each need a visible state plus the recovery action. T10's README troubleshooting steps cover reconnect/schema review, stale sync, UNKNOWN delivery, unavailable quote/budget, and migration recovery.
+
+**Section result:** 1 observability gap found and addressed within C1/T10 and existing dashboard scope; no external metrics service, admin surface, or new TODO is proposed.
+
+### Section 9: Deployment & Rollout Review
+
+**Rollout order.** Follow C6 in the existing local application: resolve M0 provider/scope/cadence prerequisites; ship T9 storage and migrations before enabling sync; add the MCP and availability boundary; enable the durable worker; ship local-only M3; enable the approved cloud path only when T1 and T2 land together and U5 is satisfied; evaluate outcomes afterward. No sync worker or cloud path starts before required startup recovery/migration completes.
+
+**Finding — rollback compatibility after irreversible scrub.** C7 requires versioned transactional migrations and D13 intentionally rewrites old egress payloads. The plan previously said migration is irreversible but did not make downgrade compatibility a release rule. Applied: T9 now requires startup to fail closed on migration failure and limits rollback to code compatible with the migrated schema and scrubbed rows; otherwise use a forward fix. Do not restore an old raw-payload backup and serve it without rerunning the required scrub migration. The old application may not be safe against the new redacted row/API contract.
+
+**Deploy-time and partial-rollout risks.** The exclusive process lock prevents old/new workers from racing the same database. M3 remains local-only, so a partially deployed cloud feature cannot bypass D8/C5; T1 and T2 stay paired. A successful D13 scrub cannot be undone by code rollback, and RET1 excludes external backups/snapshots from its guarantee.
+
+**Verification sequence.** Before first connection, run the focused migration/provider-twin/system checks; confirm startup recovery and migrations finish before routes or the worker serve; confirm MCP identity/scope disclosure and source freshness; confirm M3 emits no cloud request. At the first M4 enablement, smoke-test exact preview/one-use dispatch and ledger scrubbing with the fake provider, then make any live request only after the user's exact per-request consent. During the first hour, inspect source freshness/retry categories, local-model latency/memory against U3, cost/UNKNOWN state, and migration/scrub warnings. A local staging environment is not required; fake providers and isolated test databases provide parity for these boundaries.
+
+**Section result:** 1 rollback-compatibility gap found and assigned to T9/T10; rollout order and local deployment constraints are explicit. No additional deployment infrastructure or scope is proposed.
+
+### Section 10: Long-Term Trajectory Review
+
+**Technical debt.** The accepted design carries intentional privacy/operability tradeoffs: D11/D13 irreversibly scrub exact egress payloads; RET1 excludes backup/snapshot erasure; SEC1 trusts a pinned local MCP executable without OS-level egress enforcement. Operational debt remains bounded by the local process, SQLite migrations, and provider-specific adapters. U1–U6 are explicit prerequisites, not hidden defaults.
+
+**Path dependency and ecosystem fit.** Python/FastAPI/SQLite/asyncio, the existing egress gate, and local model provider fit the repository. The single-process worker and durable cursor are the smallest usable shape; if future work needs multiple hosts or external-write workflows, revisit the runtime only with evidence from coordinator use. Do not build a specialist-agent framework or generic plugin system for this milestone.
+
+**Future trajectory.** The coordinator can become one capability in the user's longer-term personal assistant, but it does not prove a task-routed multi-agent runtime is useful. EXP1 records the separately deferred platform design in `TODOS.md`; RED1 similarly defers the optional feedback loop. Both have concrete coordinator/evaluation prerequisites. No additional TODO or expansion is proposed.
+
+**Knowledge concentration.** C1–C7, the decision ledger, failure map, tests, and implementation tasks give a future engineer the constraints and order. The design must keep the HINT1 follow-up, RET1 retention limit, SEC1 subprocess trust boundary, and D8/C5 cloud gate visible in the final report; these are easy to miss if only the high-level workflow is read.
+
+**Reversibility: 3/5.** Providers and the worker can be disconnected or disabled, and compatible code can be rolled back; schema migrations and D13 payload scrubbing are not fully reversible, and a user-initiated cloud send cannot be recalled. T9's forward-fix rule and explicit retention contract keep those one-way doors visible.
+
+**Section result:** No additional trajectory blocker or unsupported platform premise found. The two approved follow-ups remain explicitly deferred; no scope is restored or added.
+
+### Section 11: Design & UX Review
+
+**UI scope detected:** Yes. This changes the existing Run & Live Trace workspace, provider setup, consent interaction, and egress history.
+
+**Information architecture and journey.** The approved D1/D7/D27 flow keeps one proposal as the primary work surface, followed by “Why it fits,” compact source context, alternatives, and inline cloud-release preview only when required. The user journey is connection disclosure → sync progress/freshness → source-linked proposal → exact cloud preview if needed → explicit result/UNKNOWN → digest-only egress history. RED1 removes feedback and preference reuse from M3; it is not shown as a current flow.
+
+**Interaction state coverage.** The existing state table defines loading, empty, error, success, and partial behavior for MCP setup, the meeting workspace, cloud consent, and egress history. It now includes RET1's backup/snapshot caveat and a non-blocking WAL-checkpoint warning; stale calendar state blocks proposals, and expired consent cannot dispatch after browser back.
+
+**Visual and accessibility intent.** D7/D27 reject generic card mosaics in favor of a proposal-first workspace and task-specific labels. The plan reuses the existing CSS variable palette, bundles IBM Plex Sans locally, scopes the 8/12/16/24/32px spacing scale to this workspace, and defines responsive breakpoints, scrollable labeled tabs, keyboard tab behavior, live announcements, minimum text/touch sizes, and measurable contrast/focus thresholds. The feedback-control target size remains conditional on future reapproval.
+
+```text
+Provider setup/disclosure
+  -> sync progress [loading | partial | error]
+  -> Run & Live Trace [empty | stale | source-linked proposal]
+       -> review reasons and source context
+       -> calendar changed -> mark stale -> refresh before proposal
+       -> local result sufficient -> show proposal; no cloud consent UI
+       -> local result insufficient -> exact cloud preview
+            -> deny/expire/change/back -> no dispatch; refresh or stop
+            -> approve once -> completed | failed | UNKNOWN (no auto-retry)
+  -> Cloud Egress Ledger [digest + retention scope/caveat]
+       -> checkpoint warning or migration error is explicit
+```
+
+**Section result:** The accepted UI decisions cover hierarchy, states, responsive behavior, accessibility, and the changed RET1/RED1 scope. No additional UX issue found. `/plan-design-review` is not installed in the available skills; add it without replacing saved packs with `./setup --add-include plan-design-review` if a future deep visual review is wanted.
+
+## CEO Review Outputs
+
+### Reality check
+
+The scoped reality check is complete: `PLAN_REALITY: phase=ceo rows=17/17 missing=none unverified=3 verdict=complete`. Seven tier-1 rows and ten scope-triggered tier-2 rows are present above. The three unverified premises remain provider capabilities/scopes/cadence, local-model endpoint/performance, and task-level reliability.
+
+### Decision ledger and approval readiness
+
+| ID and owner | Contract and evidence | Current | Proposed | Status | Exact approval and scope |
+|---|---|---|---|---|---|
+| MODE — User | 20+ implementation paths across T1–T11; 0E mode record at `docs/designs/event-driven-meeting-coordinator.md:950` | Broad coordinator roadmap | SCOPE REDUCTION review lens; preserve approved core and make only individually approved deferrals | approved | User selected SCOPE REDUCTION after the four-mode question; no mode change or additional cut is authorized. |
+| EXP1 — User | Personal-assistant direction; exact answer at `docs/designs/event-driven-meeting-coordinator.md:993` | Specialist-agent foundation not in coordinator milestone | Defer a separate platform design to `TODOS.md` until coordinator workflow/evaluation evidence | deferred | User answered “B) Defer to TODOS.md”; no delegation runtime or platform implementation enters this milestone. |
+| RED1 — User | D6 feedback controls/preferences conflict with first-release focus; exact answer at `docs/designs/event-driven-meeting-coordinator.md:1019` | Optional local feedback previously approved | Defer feedback controls and preference reuse; collect/apply none in first release | deferred | User answered “defer” to D2; follow-up is in `TODOS.md`; all other coordinator scope stays unchanged. |
+| SEC1 — User | Local stdio server can make its own network requests; exact answer at `docs/designs/event-driven-meeting-coordinator.md:1203` | Agent0 does not enforce subprocess egress | Trust the exact pinned server after setup disclosure; make no OS-level egress claim | approved | User answered “trust”; disclose publisher/version/command/scopes/data access before connection; no extra sandboxing is authorized. |
+| RET1 — User | SQLite WAL and D11/D13 scrub behavior; exact answer at `docs/designs/event-driven-meeting-coordinator.md:1282` | Meaning of “scrubbed” was undefined | Logical active DB/API deletion, best-effort WAL checkpoint, no backup/snapshot/residual-byte erasure claim | approved | User answered “logical”; expose checkpoint failures, keep the stated limits, and verify active state/checkpoint/crash-retry. |
+| HINT1 — User | C1 permits one active source sync; mid-sync hint behavior was unspecified; exact answer at `docs/designs/event-driven-meeting-coordinator.md:1308` | New hints during sync could wait or trigger work | One coalesced follow-up after the active sync, no overlap, stale until success | approved | User answered “A) Run one coalesced follow-up”; preserve both completion-order tests and stale gating. |
+| U1 — User/implementer | Provider choice, read-only MCP tools/scopes; Open Questions U1 | No provider selected | Resolve before M0; otherwise keep that source disconnected | unresolved | No provider or scope choice has been made. |
+| U2 — User/implementer | Provider quota and reconciliation cadence; Open Questions U2 | Cadence unspecified | Select from the chosen provider's quota contract; do not hard-code yet | unresolved | No interval has been selected. |
+| U3 — User/implementer | System 1 endpoint/adapter, task class quality, routing, latency, memory; Open Questions U3 | Local cascade not validated | Run sanitized comparative evaluation on target hardware before relying on either tier | unresolved | No benchmark result or validated task-class boundary is available. |
+| U4 — User | Time zone, working hours, meeting length, conflict rules; Open Questions U4 | Availability rules unset | Configure before proposing; missing rules block reliable suggestions | unresolved | No schedule rules have been selected. |
+| U5 — User/implementer | Provider/model price source and cost behavior; Open Questions U5 | Reliable price source unverified | Select cheapest validated option; positive/unknown cost remains undispatched without fresh consent/quote | unresolved | No cost-source verification is complete. |
+| U6 — User/implementer | Task-level reliability threshold; Open Questions U6 | Threshold unset | Establish from sanitized evaluation before automatic stop/ask/escalation decisions | unresolved | No threshold has been selected. |
+| A2/T11 — Implementer | New API route/method and request/response validation contract unnamed at `docs/designs/event-driven-meeting-coordinator.md:1134` | No concrete route contract | Specify and test route, auth behavior, schema, and invalid-input response before coding | unresolved implementation contract | Assigned to T11 owner; it is not an approval to invent an endpoint in this review. |
+
+**Approval readiness: PASS** — MODE, EXP1, RED1, SEC1, RET1, and HINT1 match the user's recorded choices. U1–U6 and A2/T11 remain explicit prerequisites, not silently chosen defaults. Deferred and out-of-scope work remains excluded; no new TODO is proposed.
+
+### What already exists
+
+- Reuse `ToolRegistry`, `PolicyGate`, monotonic local-only taint, `CloudEgressGate`, SQLite repository, FastAPI lifecycle, local cost/latency records, dashboard, and tool-less quarantine.
+- Extend the existing egress gate and lifecycle rather than adding a second approval boundary, workflow engine, broker, or telemetry service.
+- No email/calendar adapters, MCP client, durable sync worker, coordinator, availability rules, meeting-level outcome record, or cloud one-use approval path exists yet; these are planned work, not verified behavior.
+
+### NOT in scope and TODO status
+
+The existing [NOT in scope](#not-in-scope) list records ten grouped exclusions. EXP1's specialist-platform design and RED1's feedback loop are user-approved deferrals in `TODOS.md`; E9 web-page retention is an existing separate follow-up. This review adds zero TODOs and approves no new scope.
+
+### Dream state delta
+
+This milestone adds one local-first, read-only meeting-coordination capability with explicit consent and measurable outcomes. It does not establish a general task router or specialist-agent runtime; the 12-month assistant direction remains a separate, evidence-gated follow-up.
+
+### Error & Rescue Registry
+
+Section 2 is the detailed registry: nine capability/codepath rows name triggers/error classes, planned rescue, user result, and required proof. The plan has zero identified silent-failure critical gaps; all behavior is planned, not implemented or runtime-verified. Section 8 defines local content-free transition logging and the dashboard/runbook surface.
+
+### Failure Modes Registry
+
+| CODEPATH | FAILURE MODE | RESCUED? | TEST? | USER SEES? | LOGGED? |
+|---|---|---|---|---|---|
+| T6 MCP startup/tool call | timeout, auth failure, protocol/schema change | Yes: bounded retry; reconnect or disable source | Yes: fake stdio tests | Source-specific stale/error state | Planned: opaque transition/error category |
+| T7 provider sync | 429, timeout, invalid cursor, partial page | Yes: bounded backoff/resync; no cursor advance on partial data | Yes: provider-twin/restart tests | Stale sync/error; no proposal | Planned: source/work transition |
+| T9/T2 transaction and migration | SQLite failure, cancellation, interrupted scrub | Yes: rollback/retry; fail closed before serving | Yes: injection/kill/restart tests | Startup/history error, not empty success | Planned: migration outcome/error category |
+| T7/T9 process lock/work recovery | second process, abandoned PROCESSING item, duplicate work | Yes: refuse second process; recover idempotently | Yes: subprocess contention/kill tests | Already-running/recovery state | Planned: startup/work transition |
+| T8/T11 availability | incomplete calendar, invalid time zone/rule/recurrence | Yes: block proposal | Yes: C4/DST/partial-coverage fixtures | Names missing/invalid source or rule | Planned: source/work error category |
+| T3/T4 quarantine/local model | malformed, empty, refusal, timeout, invalid result | Yes: local escalation only when allowed; otherwise INCOMPLETE | Yes: distinct failure fixtures | Explicit incomplete/error; no proposal/cloud | Planned: run outcome/error category |
+| T1 quote/budget | unknown price, exceeded budget, reservation conflict | Yes: fail closed before consent/dispatch | Yes: price/bound/concurrency/zero-egress tests | Cloud unavailable/over budget with reason | Planned: quote/reservation outcome |
+| T1 consent/dispatch | nil/empty request, deny, expiry, mismatch, replay, uncertain send | Yes: zero-call rejection; UNKNOWN never auto-retries | Yes: gate and browser assertions | Invalid/incomplete, refreshed preview, or UNKNOWN/possible-charge warning | Planned: consent/dispatch outcome |
+| T10/T11 API/UI | missing auth, invalid settings, stale proposal, failed dependency | Yes: middleware/validation/error state; no success-shaped fallback | Yes: auth/API/browser tests | 401/422 or explicit conflict/error state | Planned: local error category; no credentials/content |
+
+No registry row has `RESCUED=N`, `TEST=N`, or a silent user result. Provider-specific exception subclasses and the T11 route shape remain prerequisites, not assumptions.
+
+### Required diagrams
+
+**System architecture**
+
+```text
+User -> Browser UI -> LocalhostSecurityMiddleware -> FastAPI/AppContainer
+                                                 -> SyncWorker -> SQLite
+                                                              -> pinned MCP process
+                                                                   -> provider (read-only)
+Coordinator -> quarantine (tools=[]) -> deterministic availability
+                                      -> System 1 -> local System 2 when validated/needed
+Coordinator -> immutable request -> exact preview/approval -> CloudEgressGate
+                                                        -> provider + egress ledger
+```
+
+**Data flow and shadow paths**
+
+```text
+Provider -> MCP allowlist/schema -> typed bounded page -> normalize/dedupe
+  -> atomic snapshot/work/cursor commit -> freshness + availability -> proposal
+  -> unchanged complete snapshot: NoChange, zero model calls
+  -> nil/invalid: incomplete, no cursor advance/proposal
+  -> empty complete: reconcile only after all pages succeed
+  -> partial/oversized/error: rollback, stale, bounded backoff
+
+Changed content -> tool-less quarantine -> deterministic/local interpretation
+  -> invalid/refusal/empty: explicit incomplete; never silent cloud fallback
+  -> valid facts -> source-linked proposal
+
+Cloud candidate -> immutable payload/cost quote -> exact preview -> one-use approval
+  -> reject/mutate/expire/replay/nil/empty: zero provider calls
+  -> approved once -> dispatch -> completed | failed + separate charge certainty | UNKNOWN
+  -> scrub active row to digest/metadata -> best-effort WAL checkpoint
+```
+
+**State machine**
+
+```text
+Source: DISCONNECTED -> CONNECTING -> SYNCING -> FRESH
+                                |          |--hint--> DIRTY (block proposals)
+                                |                    -> one FOLLOW-UP -> SYNCING
+                                |                    |-> success -> FRESH
+                                |                    |-> failure -> STALE -> BACKOFF
+                                |          |-> AUTH_ERROR -> RECONNECT_REQUIRED
+                                |          |-> TOOL/SCHEMA_CHANGED -> DISABLED_FOR_REVIEW
+
+Work: PENDING -> PROCESSING -> DONE | INCOMPLETE
+                         \-> crash -> PENDING on startup
+
+Cloud: PREPARED -> DISPATCHING -> COMPLETED | FAILED | UNKNOWN
+   \-> DENIED / EXPIRED
+UNKNOWN is never auto-retried; delivery outcome and charge certainty are separate.
+```
+
+**Error flow**
+
+```text
+MCP transient -> bounded backoff -> stale/error visible -> retry when eligible
+MCP auth -> stop calls -> reconnect required
+Schema change -> disable source -> user review
+Local inference invalid -> local escalation if allowed -> otherwise INCOMPLETE (no cloud)
+Unknown quote / invalid consent / nil-empty request -> reject before I/O (zero calls)
+Dispatch uncertain -> UNKNOWN + full quote retained + no retry
+Migration/scrub failure -> rollback -> fail startup/serve -> retry or forward-fix
+```
+
+**Deployment sequence**
+
+```text
+Resolve U1/U2 provider and cadence -> T9 storage/migration -> T6 MCP + T8 availability
+  -> T7 worker -> configure U4 through T11 -> validate U3 before T3/T4
+  -> T3/T4 local coordinator -> T10 browser coverage -> M3 local-only verification
+  -> T1 + T2 paired -> verify U5/quote and fake-provider one-use dispatch
+  -> M4 live request only with exact per-request consent -> T5/M5 evaluation (U6)
+```
+
+**Rollback flow**
+
+```text
+Failure -> stop worker -> inspect migration/dispatch state
+  -> migration failed: keep service unavailable; retry idempotent migration or forward-fix
+  -> migrated DB: run only code compatible with schema and scrubbed rows
+       -> compatible: roll back code; retain digest/metadata state
+       -> incompatible: forward-fix; never serve with old raw-row assumptions
+  -> UNKNOWN dispatch: keep UNKNOWN; no automatic retry
+  -> do not restore raw payload backup as scrubbed history
+External backups/snapshots remain outside RET1's erasure guarantee.
+```
+
+### Stale diagram audit
+
+Reviewed all 21 ASCII diagrams in the touched design: the pre-RED1 coverage baseline (historical-only, not current coverage); provider/cursor and consent flows; current coverage matrix; dream-state map; Section 1 dependency graph, before/after coupling, three data flows, and state boundaries; Section 4's three shadow/order flows; Section 11's user journey; and the six required review-output diagrams above. All current-state diagrams match the accepted SEC1/RET1/HINT1/RED1 contracts; the single historical diagram is explicitly labeled. Zero stale current-state diagrams remain.
+
+### Completion Summary
+
+```text
++====================================================================+
+|            MEGA PLAN REVIEW — COMPLETION SUMMARY                   |
++====================================================================+
+| Mode selected        | SCOPE REDUCTION                              |
+| System Audit         | Reuse existing policy/storage boundaries;   |
+|                      | 3 premises remain unverified                 |
+| Step 0               | Scope reduction; EXP1/RED1 deferred;         |
+|                      | SEC1/RET1/HINT1 exact choices applied         |
+| Section 1 (Arch)     | 2 findings: trust boundary resolved; T11     |
+|                      | route contract assigned before coding         |
+| Section 2 (Errors)   | 9 paths mapped; 0 critical gaps              |
+| Section 3 (Security) | 1 high-impact residual risk accepted (SEC1)   |
+| Section 4 (Data/UX)  | 5 interactions mapped; 0 unhandled; 2 choices|
+| Section 5 (Quality)  | 1 stale-scope prose issue corrected           |
+| Section 6 (Tests)    | Diagram produced; 3 test-plan gaps corrected  |
+| Section 7 (Perf)     | 1 aggregate-bound/query-plan gap assigned      |
+| Section 8 (Observ)   | 1 transition-logging gap addressed             |
+| Section 9 (Deploy)   | 1 rollback-compatibility gap corrected         |
+| Section 10 (Future)  | Reversibility: 3/5; debt items: 3             |
+| Section 11 (Design)  | 0 new UX issues                                 |
++--------------------------------------------------------------------+
+| NOT in scope         | Written (10 grouped items)                     |
+| What already exists  | Written                                       |
+| Dream state delta    | Written                                       |
+| Error/rescue registry| 9 rows; 0 critical gaps                       |
+| Failure modes        | 9 total; 0 critical gaps                      |
+| TODOS.md updates     | 0 new; 2 prior approved follow-ups retained   |
+| Scope proposals      | 0 proposed; 0 accepted (SCOPE REDUCTION)      |
+| CEO plan             | Skipped by mode                               |
+| Outside voice        | Not completed: private design not sent; native Plan fallback unavailable |
+| Lake Score           | N/A (no scored coverage choices)              |
+| Diagrams produced    | 6: architecture, data, state, error, deploy,  |
+|                      | rollback                                      |
+| Stale diagrams found | 1 historical-only; 0 stale current diagrams   |
+| Unresolved decisions | 7 (U1-U6 plus T11 route contract)             |
+| Reality rows         | 17/17; 3 unverified                            |
++====================================================================+
+```
+
+**Status:** Review outputs and the terminal report have been saved and read back; this does not mean implementation is ready. U1–U6 and the T11 route contract remain explicit prerequisites. No source code was changed and no tests/builds were run.
 
 ## GSTACK REVIEW REPORT
 
 | Review | Trigger | Why | Runs | Status | Findings |
-|--------|---------|-----|------|--------|----------|
-| CEO Review | `/plan-ceo-review` | Scope & strategy | 0 | — | No saved review record |
-| Outside Review | `/codex` consult; `codex-plan-review` | Independent 2nd opinion | 2 | ISSUES ADDRESSED | Run 1: 6 findings (C1–C6). Run 2: 5 findings (E8) |
-| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 2 | ISSUES OPEN (PLAN) | 6 issues resolved (E2–E7), 0 critical gaps, 6 prerequisites open |
-| Design Review | `/plan-design-review` | UI/UX gaps | 1 | COMPLETE (text-only) | Seven dimensions recorded; no mockups generated |
+|---|---|---|---:|---|---|
+| CEO Review | `/plan-ceo-review` | Scope & strategy | 1 | ISSUES OPEN | 0 critical gaps; 7 prerequisites remain |
+| Outside Review | `codex-plan-review` | Independent 2nd opinion | 2 | UNAVAILABLE | Prior attempt unavailable; current private design not sent; no completed outside report |
+| Eng Review | `/plan-eng-review` | Architecture & tests (required) | 2 | ISSUES OPEN (PLAN; stale by 1 commit) | 8 findings; 6 prerequisites unresolved |
+| Design Review | `/plan-design-review` | UI/UX gaps | 0 saved records | NO SAVED RECORD | Historical design notes exist; no current review record |
 | DX Review | `/plan-devex-review` | Developer experience gaps | 0 | — | No saved review record |
 
-**CODEX:** Two reviews completed. The E8 fixes were added after the second and have not been reviewed again.
+**OUTSIDE COVERAGE:** Codex plan review was not completed for this review. The private design content was not sent to an external provider; the bounded native Plan/TaskStop fallback is unavailable in this host. A prior CEO outside-review record is also unavailable; no independent findings or clean-review credit are claimed.
 
-**CROSS-MODEL:** No disagreements on direction. Codex added gaps in the cloud gate, retries, budget records, and availability setup.
-
-**VERDICT:** Design and engineering reviews are complete. T9 can start now because it does not depend on the open prerequisites. The rest follows C6 as U1–U6 are resolved.
+**VERDICT:** NO REVIEW CLEAR — CEO review has 7 open prerequisites; Eng Review remains open and stale; eng review required.
 
 **UNRESOLVED DECISIONS:**
-- U1 — Select email/calendar providers and verify read-only scopes.
-- U2 — Select the provider-quota-compatible durable reconciliation interval.
-- U3 — Benchmark the installed local Ollama model on sanitized coordinator cases for reliability, latency, and peak memory.
-- U4 — Define time zone, working hours, meeting lengths, and conflict rules.
-- U5 — Verify model/provider cost sources and cost-aware approval behavior.
-- U6 — Set the task-level reliability threshold for stop, ask, or cloud escalation.
+- U1 — Select email/calendar providers and verify their read-only MCP tools and scopes; otherwise keep the source disconnected.
+- U2 — Select the reconciliation interval from the chosen provider's quota contract; do not hard-code it before then.
+- U3 — Verify the System 1 endpoint and benchmark the local cascade's task/routing quality, latency, and peak memory on sanitized cases.
+- U4 — Configure time zone, working hours, meeting length, and conflict rules before proposals are enabled.
+- U5 — Verify provider/model cost sources; unknown or positive cost cannot dispatch without a reliable quote and exact approval.
+- U6 — Set the task-level reliability threshold after evaluation; do not automate stop/ask/escalation from an unvalidated model score.
+- A2/T11 — Define and test the setup/settings route, authentication behavior, request/response schema, and invalid-input response before implementation.
+- + 6 unresolved from prior reviews
