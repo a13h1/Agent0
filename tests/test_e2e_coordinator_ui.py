@@ -133,6 +133,22 @@ def test_e2e_connect_source_disclosure_and_error_states(
             assert "Work Calendar" in row_text
             assert "FRESH" in row_text
             assert "calendar.readonly" in row_text
+
+            # T073: Trigger AUTH_ERROR and verify in-app Reconnect flow restores FRESH
+            cal_scenario_path_ok = Path(cmd[-1])
+            cal_scenario_path_ok.write_text(
+                json.dumps({"fault": {"kind": "auth_error"}}),
+                encoding="utf-8",
+            )
+            page.locator("button[data-action='sync']").click()
+            page.locator("[data-source-status='AUTH_ERROR']").wait_for(state="visible")
+            cal_scenario_path_ok.write_text(
+                json.dumps({"calendar_pages": [{"sync_mode": "snapshot", "events": []}]}),
+                encoding="utf-8",
+            )
+            page.locator("button[data-action='reconnect']").click()
+            page.locator("button[id^='confirmReconnectBtn-']").click()
+            page.locator("[data-source-status='FRESH']").wait_for(state="visible")
         finally:
             browser.close()
 
@@ -565,9 +581,10 @@ def test_e2e_cloud_preview_consent_and_redacted_egress_history(
             assert empty_status == 422
             assert len(cloud.sent_bodies) == 0
 
-            # Open inline Cloud release preview and verify exact payload JSON
+            # Open inline Cloud release preview and verify exact payload JSON + live countdown
             page.click("#prepareCloudPreviewBtn")
             page.locator("#cloudExactPayloadPre").wait_for(state="visible")
+            assert "remaining" in page.locator("#cloudExpiryCountdown").inner_text()
             preview_json_str = page.locator("#cloudExactPayloadPre").inner_text()
 
             # Rapid double-click Approve -> dispatches ONCE and matches preview byte-for-byte
@@ -639,6 +656,17 @@ def test_e2e_cloud_preview_consent_and_redacted_egress_history(
                 "() => window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))"
             )
             page.locator("#cloudPreviewContainer").get_by_text("expired").wait_for(state="visible")
+            assert len(cloud.sent_bodies) == 1
+
+            # T075: Live client-side 15m expiry timer transitions UI to expired with zero egress
+            page.click("#refreshProposalsBtn")
+            page.locator("#prepareCloudPreviewBtn").wait_for(state="visible")
+            page.click("#prepareCloudPreviewBtn")
+            page.locator("#cloudExpiryCountdown").wait_for(state="visible")
+            page.evaluate("() => { activeCloudDeadlineMs = Date.now() + 200; }")
+            page.locator("#cloudPreviewContainer").get_by_text("15-minute limit reached").wait_for(
+                state="visible"
+            )
             assert len(cloud.sent_bodies) == 1
 
             # UNKNOWN timeout outcome renders clear warning and zero auto-retry

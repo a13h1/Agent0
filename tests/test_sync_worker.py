@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -264,7 +264,13 @@ async def test_sync_worker_auth_stop_rate_limit_hint_and_invalid_cursor_resync(
         assert delta >= 120
 
         # 2. Invalid cursor triggers bounded full resync with cursor=None and recovers FRESH
-        await container.repo.update_coordinator_source_state("src_cal", cursor="expired_tok")
+        now_dt = fake_clock.now()
+        await container.repo.update_coordinator_source_state(
+            "src_cal",
+            cursor="expired_tok",
+            window_start_utc=now_dt.isoformat(),
+            window_end_utc=(now_dt + timedelta(days=14)).isoformat(),
+        )
         scenario_path.write_text(
             json.dumps(
                 {
@@ -315,5 +321,14 @@ async def test_sync_worker_auth_stop_rate_limit_hint_and_invalid_cursor_resync(
         await container.sync_worker.sync_source_and_wait("src_cal")
         assert len(call_log.read_text(encoding="utf-8").splitlines()) == calls_after_auth
         assert "sync_transition" in caplog.text
+
+        # T071: Content-free SYNC_TRANSITION audit events recorded with valid hash chain
+        cur = await container.db.conn.execute(
+            "SELECT payload_json FROM audit_events WHERE event_type = 'SYNC_TRANSITION'"
+        )
+        audit_payloads = [json.loads(str(r["payload_json"])) for r in await cur.fetchall()]
+        outcomes = {p["outcome"] for p in audit_payloads}
+        assert {"backoff", "resync", "auth_halted"}.issubset(outcomes)
+        assert await container.repo.verify_audit_chain() is True
     finally:
         await container.stop()

@@ -379,3 +379,69 @@ async def test_coordinator_sources_api_lifecycle_and_sec1_guards(
             )
             assert deleted.status_code == 200
             assert await secret_store.get_secret("agento.mcp", "src_work_cal") is None
+
+
+async def test_mcp_schema_drift_during_sync_emits_sync_transition_audit(
+    tmp_settings: Settings,
+    fake_clock: FakeClock,
+    fake_mcp_launcher: Callable[[dict[str, Any]], tuple[Path, list[str]]],
+) -> None:
+    """T071: Schema drift sets DISABLED_FOR_REVIEW and records a content-free SYNC_TRANSITION."""
+    scenario_path, cmd = fake_mcp_launcher(
+        {"calendar_pages": [{"sync_mode": "snapshot", "events": []}]}
+    )
+    container = AppContainer(
+        settings=tmp_settings,
+        secret_store=InMemorySecretStore(),
+        clock=fake_clock.now,
+    )
+    await container.start()
+    try:
+        await container.repo.create_coordinator_source(
+            source_id="src_drift",
+            kind=SourceKind.CALENDAR,
+            display_name="Drift Calendar",
+            publisher="Test",
+            server_version="1.0.0",
+            launch_command=cmd,
+            read_only_scopes=["calendar.readonly"],
+            readable_data_summary="Events",
+            token_storage_info="Keychain",
+            allowed_tools={"calendar_list_events": CAL_HASH},
+        )
+        await container.sync_worker.sync_source_and_wait("src_drift")
+        src_ok = await container.repo.get_coordinator_source("src_drift")
+        assert src_ok is not None and src_ok.status == SourceStatus.FRESH
+
+        scenario_path.write_text(
+            json.dumps(
+                {
+                    "schema_override": {
+                        "calendar_list_events": {
+                            "type": "object",
+                            "properties": {"unexpected_param": {"type": "string"}},
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
+        )
+        await container.sync_worker.sync_source_and_wait("src_drift")
+        src_drifted = await container.repo.get_coordinator_source("src_drift")
+        assert src_drifted is not None
+        assert src_drifted.status == SourceStatus.DISABLED_FOR_REVIEW
+        assert src_drifted.last_error_category == "tool_schema_changed"
+
+        cur = await container.db.conn.execute(
+            "SELECT payload_json FROM audit_events WHERE event_type = 'SYNC_TRANSITION'"
+        )
+        payloads = [json.loads(str(r["payload_json"])) for r in await cur.fetchall()]
+        assert any(
+            p["source_id"] == "src_drift"
+            and p["outcome"] == "disabled_for_review"
+            and p["error_category"] == "tool_schema_changed"
+            for p in payloads
+        )
+        assert await container.repo.verify_audit_chain() is True
+    finally:
+        await container.stop()

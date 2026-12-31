@@ -500,6 +500,20 @@ def compute_available_slots(
     blocking = _collect_blocking_intervals(events, validated)
 
     tz = ZoneInfo(validated.timezone)
+    soft_conflicts: list[str] = []
+    for ev in events:
+        busy = classify_event_busy_interval(
+            ev, treat_tentative_as_busy=validated.treat_tentative_as_busy
+        )
+        if busy is not None and busy[2] and busy[0] < win_end and win_start < busy[1]:
+            local_s = busy[0].astimezone(tz)
+            local_e = busy[1].astimezone(tz)
+            soft_conflicts.append(
+                f"Soft conflict ({ev.calendar_id}): tentative/unanswered "
+                f"{local_s.strftime('%Y-%m-%d %H:%M')}–{local_e.strftime('%H:%M')} "
+                f"{validated.timezone}"
+            )
+
     local_start_date = win_start.astimezone(tz).date()
     local_end_date = win_end.astimezone(tz).date()
     slot_delta = timedelta(minutes=dur)
@@ -558,5 +572,6 @@ def compute_available_slots(
         blocked_reasons=[],
         affected_calendars=[],
         candidates=candidates,
+        soft_conflicts=soft_conflicts,
         calendar_snapshot_hash=snapshot_hash,
     )

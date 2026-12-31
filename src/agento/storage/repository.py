@@ -2035,6 +2035,63 @@ class Repository:
             )
         return enqueued
 
+    async def record_sync_transition_audit(
+        self,
+        *,
+        source_id: str,
+        phase: str,
+        outcome: str,
+        error_category: str | None = None,
+        attempt: int | None = None,
+        run_id: str | None = None,
+    ) -> None:
+        """Append a strictly content-free SYNC_TRANSITION audit event (FR-013, C7)."""
+        sess = await self.get_or_create_coordinator_session()
+        resolved_run_id = run_id
+        if resolved_run_id is None:
+            cur = await self._conn.execute(
+                """
+                SELECT id FROM runs
+                WHERE session_id = ? AND user_prompt = 'coordinator:sync_transitions'
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (sess.id,),
+            )
+            row = await cur.fetchone()
+            if row is not None:
+                resolved_run_id = str(row["id"])
+            else:
+                audit_run = await self.create_run(
+                    session_id=sess.id,
+                    user_prompt="coordinator:sync_transitions",
+                    budget_microusd=0,
+                    max_steps=1,
+                    trigger="coordinator",
+                )
+                await self.save_run_state(
+                    audit_run.id,
+                    status=RunStatus.COMPLETED,
+                    final_response="coordinator:sync_transitions",
+                )
+                resolved_run_id = audit_run.id
+
+        payload: dict[str, Any] = {
+            "source_id": source_id,
+            "phase": phase,
+            "outcome": outcome,
+        }
+        if error_category is not None:
+            payload["error_category"] = error_category
+        if attempt is not None:
+            payload["attempt"] = attempt
+        await self.append_audit_event(
+            run_id=resolved_run_id,
+            session_id=sess.id,
+            step_num=0,
+            event_type=AuditEventType.SYNC_TRANSITION,
+            payload=payload,
+        )
+
     async def recover_abandoned_sources(self) -> int:
         """On startup, reset crashed SYNCING/dirty sources (not in backoff) for immediate sync."""
         now = self.now_iso()

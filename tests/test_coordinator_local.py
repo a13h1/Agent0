@@ -380,3 +380,172 @@ async def test_paused_version_n_inference_cannot_replace_committed_version_n_plu
         assert v1_props[0].stale_reason == "superseded_version"
     finally:
         await container.stop()
+
+
+async def test_default_app_container_wires_system_one_and_falls_back_to_system_two(
+    tmp_settings: Settings,
+    fake_clock: FakeClock,
+) -> None:
+    """T070: Default AppContainer instantiates SystemOneLocalProvider & falls back when down."""
+    import httpx
+
+    from agento.coordinator.cascade import LocalMeetingCascade
+    from agento.domain.models import SlotCandidate
+    from agento.providers.system_one import SystemOneLocalProvider
+
+    # Default daemon container wires SystemOneLocalProvider from settings.tier0_system1_base_url
+    default_container = AppContainer(
+        settings=tmp_settings,
+        secret_store=InMemorySecretStore(),
+        clock=fake_clock.now,
+    )
+    assert isinstance(default_container.system1_provider, SystemOneLocalProvider)
+
+    # When System 1 loopback server is unreachable, cascade gracefully falls back to System 2
+    def fail_transport(_: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("connection refused")
+
+    unreachable_sys1 = SystemOneLocalProvider(
+        base_url="http://127.0.0.1:11435/v1",
+        transport=httpx.MockTransport(fail_transport),
+    )
+    sys2 = FakeLocalProvider(
+        [
+            ModelResponse(
+                provider="local",
+                model_id="qwen3.6:35b-a3b",
+                is_local=True,
+                content=json.dumps(
+                    {
+                        "selected_slot_index": 0,
+                        "why_it_fits": "Fallback to System 2 succeeded.",
+                        "needs_cloud": False,
+                    }
+                ),
+            )
+        ]
+    )
+    container = AppContainer(
+        settings=tmp_settings,
+        local_provider=sys2,
+        system1_provider=unreachable_sys1,
+        secret_store=InMemorySecretStore(),
+        clock=fake_clock.now,
+    )
+    await container.start()
+    try:
+        sess = await container.repo.get_or_create_coordinator_session()
+        run = await container.repo.create_run(
+            session_id=sess.id, user_prompt="s1-fallback", budget_microusd=0, max_steps=4
+        )
+        cascade = LocalMeetingCascade(
+            settings=tmp_settings,
+            system1_provider=unreachable_sys1,
+            system2_provider=sys2,
+            repo=container.repo,
+        )
+        outcome = await cascade.select_meeting_slot(
+            run_id=run.id,
+            step_num=1,
+            task_class="clear",
+            intent_summary="30 min sync",
+            requested_windows=[],
+            candidates=[
+                SlotCandidate(
+                    start_utc="2027-01-06T17:00:00+00:00",
+                    end_utc="2027-01-06T17:30:00+00:00",
+                    timezone="America/Los_Angeles",
+                    note="Open slot",
+                )
+            ],
+        )
+        assert outcome.status == "OK"
+        assert outcome.escalated_from_system1 is True
+        assert len(sys2.calls) == 1
+    finally:
+        await container.stop()
+
+
+async def test_tentative_soft_conflict_is_surfaced_in_proposal_why_it_fits(
+    tmp_settings: Settings,
+    fake_clock: FakeClock,
+    fake_mcp_launcher: Callable[[dict[str, Any]], tuple[Path, list[str]]],
+) -> None:
+    """T072: Tentative events produce soft-conflict callouts in proposal rationale."""
+    _, cal_cmd = fake_mcp_launcher(
+        {
+            "sync_mode": "snapshot",
+            "calendar_pages": [
+                {
+                    "sync_mode": "snapshot",
+                    "events": [
+                        {
+                            "calendar_id": "primary",
+                            "event_id": "ev_tentative",
+                            "start_utc": "2027-01-06T17:00:00Z",
+                            "end_utc": "2027-01-06T18:00:00Z",
+                            "event_timezone": "America/Los_Angeles",
+                            "event_status": "tentative",
+                            "title": "SECRET_TENTATIVE_TITLE_DO_NOT_LEAK",
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    _, email_cmd = fake_mcp_launcher(
+        {
+            "sync_mode": "snapshot",
+            "email_messages": [{"message_id": "msg_soft", "version_etag": "v1"}],
+            "email_bodies": {"msg_soft": "Can we meet for 30 min tomorrow?"},
+        }
+    )
+    sys2 = FakeLocalProvider(
+        [
+            ModelResponse(
+                provider="local",
+                model_id="qwen3.6:35b-a3b",
+                is_local=True,
+                content=json.dumps(
+                    {
+                        "intent_summary": "30 min meeting tomorrow",
+                        "requested_windows": ["tomorrow"],
+                        "participants": [],
+                        "duration_minutes": 30,
+                        "detected_instruction_attempt": False,
+                    }
+                ),
+            ),
+            ModelResponse(
+                provider="local",
+                model_id="qwen3.6:35b-a3b",
+                is_local=True,
+                content=json.dumps(
+                    {
+                        "selected_slot_index": 0,
+                        "why_it_fits": "Fits open afternoon slot.",
+                        "needs_cloud": False,
+                    }
+                ),
+            ),
+        ]
+    )
+    container = AppContainer(
+        settings=tmp_settings,
+        local_provider=sys2,
+        secret_store=InMemorySecretStore(),
+        clock=fake_clock.now,
+    )
+    await container.start()
+    try:
+        await _setup_configured_profile_and_sources(
+            container, cal_cmd=cal_cmd, email_cmd=email_cmd
+        )
+        await container.sync_worker.sync_source_and_wait("src_mail")
+        ws = await container.repo.list_proposals_with_freshness_recheck()
+        assert len(ws.proposals) == 1
+        why = ws.proposals[0].why_it_fits
+        assert "soft conflict" in why.lower()
+        assert "SECRET_TENTATIVE_TITLE_DO_NOT_LEAK" not in why
+    finally:
+        await container.stop()

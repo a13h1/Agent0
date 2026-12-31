@@ -12,6 +12,7 @@ from agento.domain.models import (
     ChatMessage,
     ModelDisclosure,
     SlotCandidate,
+    TokenUsage,
     VerifierStatus,
 )
 from agento.domain.security import ModelTier
@@ -40,6 +41,8 @@ class LocalCascadeOutcome(BaseModel):
     disclosure: ModelDisclosure
     escalated_from_system1: bool = False
     incomplete_reason: str | None = None
+    usage: TokenUsage | None = None
+    cost_microusd: int = 0
 
 
 def _extract_json(text: str) -> str:
@@ -257,6 +260,8 @@ class LocalMeetingCascade:
                 disclosure=disclosure.model_copy(
                     update={"provider": resp.provider, "model_id": resp.model_id}
                 ),
+                usage=resp.usage,
+                cost_microusd=resp.cost_microusd,
             )
         if verdict == "NEEDS_CLOUD":
             return LocalCascadeOutcome(
@@ -265,6 +270,8 @@ class LocalMeetingCascade:
                 disclosure=disclosure.model_copy(
                     update={"provider": resp.provider, "model_id": resp.model_id}
                 ),
+                usage=resp.usage,
+                cost_microusd=resp.cost_microusd,
             )
         return LocalCascadeOutcome(
             status="INCOMPLETE",
@@ -272,4 +279,6 @@ class LocalMeetingCascade:
                 update={"provider": resp.provider, "model_id": resp.model_id}
             ),
             incomplete_reason=err_reason or "invalid_local_output",
+            usage=resp.usage,
+            cost_microusd=resp.cost_microusd,
         )
