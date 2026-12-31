@@ -93,9 +93,19 @@ class SyncWorker:
     async def start(self) -> None:
         if self.is_running:
             return
+        await self._repo.recover_abandoned_sources()
         await self._repo.recover_abandoned_work_items()
         self._stop_event.clear()
         self._loop_task = asyncio.create_task(self._run_loop(), name="agento-sync-worker")
+
+    async def cancel_source(self, source_id: str) -> None:
+        """Cancel and await any active sync task for `source_id` before reconnect/disconnect."""
+        self._followup_needed.discard(source_id)
+        task = self._active_tasks.pop(source_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
 
     async def stop(self) -> None:
         self._stop_event.set()
@@ -175,6 +185,11 @@ class SyncWorker:
             if src.id in self._active_tasks and not self._active_tasks[src.id].done():
                 continue
             if src.next_due_at is None:
+                await self.request_sync(src.id)
+                continue
+            if src.consecutive_failures == 0 and (
+                src.dirty or src.status in (SourceStatus.SYNCING, SourceStatus.CONNECTING)
+            ):
                 await self.request_sync(src.id)
                 continue
             try:

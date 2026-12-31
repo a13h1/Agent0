@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -67,6 +68,7 @@ class AppContainer:
         self.repo = Repository(self.db, clock=self.clock)
         self.secret_store: SecretStore = secret_store or MacOSKeychainSecretStore()
         self.mcp_manager = McpClientManager()
+        self._mcp_client_lock = asyncio.Lock()
         self._initial_sync_hook = initial_sync_hook
 
         self.registry = ToolRegistry()
@@ -135,6 +137,7 @@ class AppContainer:
             quarantine=self.quarantine,
             cascade=self.local_cascade,
             client_factory=self.build_mcp_client,
+            close_source=self.mcp_manager.close_source,
             clock=self.clock,
         )
 
@@ -208,18 +211,22 @@ class AppContainer:
         existing = self.mcp_manager.get(source.id)
         if existing is not None:
             return existing
-        secret = await self.secret_store.get_secret("agento.mcp", source.id)
-        extra_env = {"MCP_SOURCE_SECRET": secret} if secret else None
-        client = McpSourceClient(
-            source_id=source.id,
-            launch_command=source.launch_command,
-            allowed_tools=source.allowed_tools,
-            max_page_bytes=source.max_page_bytes,
-            taint_latch=self.latch_coordinator_taint,
-            extra_env=extra_env,
-        )
-        self.mcp_manager.register(client)
-        return client
+        async with self._mcp_client_lock:
+            existing = self.mcp_manager.get(source.id)
+            if existing is not None:
+                return existing
+            secret = await self.secret_store.get_secret("agento.mcp", source.id)
+            extra_env = {"MCP_SOURCE_SECRET": secret} if secret else None
+            client = McpSourceClient(
+                source_id=source.id,
+                launch_command=source.launch_command,
+                allowed_tools=source.allowed_tools,
+                max_page_bytes=source.max_page_bytes,
+                taint_latch=self.latch_coordinator_taint,
+                extra_env=extra_env,
+            )
+            self.mcp_manager.register(client)
+            return client
 
     async def run_initial_source_connect(self, source_id: str) -> CoordinatorSourceRecord:
         """Verify/connect a newly added source via injectable hook or direct MCP handshake (US1)."""

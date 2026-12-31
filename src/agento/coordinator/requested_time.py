@@ -154,13 +154,22 @@ def _parse_times(text: str) -> tuple[str, tuple[TimeRange, ...] | None] | None:
             return None
         ranges.append(TimeRange(start, end))
     text = _RANGE_RE.sub(" ", text)
+    after_bounds: list[int] = []
+    before_bounds: list[int] = []
     for m in _BOUND_RE.finditer(text):
         bound = 720 if m[5] else _clock_minutes(m[2], m[3], m[4])
         if bound is None:
             return None
-        ranges.append(
-            TimeRange(bound, _DAY_MINUTES) if m[1] == "after" else TimeRange(0, bound)
-        )
+        if m[1] == "after":
+            after_bounds.append(bound)
+        else:
+            before_bounds.append(bound)
+    if after_bounds or before_bounds:
+        lo = max(after_bounds) if after_bounds else 0
+        hi = min(before_bounds) if before_bounds else _DAY_MINUTES
+        if lo >= hi:
+            return None
+        ranges.append(TimeRange(lo, hi))
     text = _BOUND_RE.sub(" ", text)
     for m in _EXACT_RE.finditer(text):
         exact = 720 if m[4] else _clock_minutes(m[1], m[2], m[3])
@@ -191,15 +200,19 @@ def _parse_expression(expression: str, anchor: date) -> list[RequestedTime] | No
     text = expression.lower().replace("–", "-").replace("—", "-")
     text = re.sub(r"\b([ap])\.\s?m\b\.?", r"\1m", text)
     whole = _parse_phrase(text, anchor)
-    parts = [_parse_phrase(part, anchor) for part in text.split(" or ")]
+    raw_parts = text.split(" or ")
+    parts = [_parse_phrase(part, anchor) for part in raw_parts]
     if len(parts) == 1 or any(p is None for p in parts):
         return [whole] if whole is not None else None
     pieces = [p for p in parts if p is not None]
     # "Tuesday morning or Wednesday afternoon": keep each day with its own time.
-    # "Tuesday or Wednesday afternoon" shares its time, so it is read as a whole.
+    # "Tuesday this week or Thursday next week": keep each weekday with its own week.
+    # "Tuesday or Wednesday afternoon" / "Monday or Tuesday next week" share a qualifier.
     if all(p.days is not None and p.times is not None for p in pieces):
         return pieces
-    if any(_WEEK_RE.fullmatch(part.strip()) for part in text.split(" or ")):
+    if any(_WEEK_RE.fullmatch(part.strip()) for part in raw_parts):
+        return pieces
+    if sum(1 for part in raw_parts if _WEEK_RE.search(part)) >= 2:
         return pieces
     return [whole] if whole is not None else None
 

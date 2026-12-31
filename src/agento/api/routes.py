@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import secrets
+import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -440,6 +441,19 @@ def build_router() -> APIRouter:
         # C2: Latch coordinator session LOCAL_ONLY prior to first MCP connection
         await container.latch_coordinator_taint()
 
+        # Pre-allocate source_id and persist/validate secret BEFORE launching the connector or
+        # exposing the DB row to SyncWorker (prevents secret-less sync races & invalid-secret exec).
+        source_id = body.source_id or f"src_{uuid.uuid4().hex[:16]}"
+        stored_secret = False
+        if body.secret_token:
+            try:
+                await container.secret_store.set_secret(
+                    "agento.mcp", source_id, body.secret_token
+                )
+                stored_secret = True
+            except SecretStoreError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+
         # Disclosure accepted and validated: the server may now start so its tools can be pinned
         tools = preview.allowed_tools
         if not tools:
@@ -452,31 +466,32 @@ def build_router() -> APIRouter:
                 )
                 tools = select_required_tools(preview.kind, live_tools)
             except McpBoundaryError as exc:
+                if stored_secret:
+                    await container.secret_store.delete_secret("agento.mcp", source_id)
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-        rec = await container.repo.create_coordinator_source(
-            source_id=body.source_id,
-            kind=preview.kind,
-            display_name=preview.display_name,
-            publisher=preview.publisher,
-            server_version=preview.server_version,
-            launch_command=preview.launch_command,
-            read_only_scopes=preview.read_only_scopes,
-            readable_data_summary=preview.readable_data_summary,
-            token_storage_info=preview.token_storage_info,
-            allowed_tools=tools,
-            sync_mode=body.sync_mode,
-            reconcile_interval_seconds=body.reconcile_interval_seconds,
-            max_staleness_seconds=body.max_staleness_seconds,
-            max_page_bytes=body.max_page_bytes,
-            max_snapshot_bytes=body.max_snapshot_bytes,
-        )
-        if body.secret_token:
-            try:
-                await container.secret_store.set_secret("agento.mcp", rec.id, body.secret_token)
-            except SecretStoreError as exc:
-                await container.repo.delete_coordinator_source(rec.id)
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        try:
+            rec = await container.repo.create_coordinator_source(
+                source_id=source_id,
+                kind=preview.kind,
+                display_name=preview.display_name,
+                publisher=preview.publisher,
+                server_version=preview.server_version,
+                launch_command=preview.launch_command,
+                read_only_scopes=preview.read_only_scopes,
+                readable_data_summary=preview.readable_data_summary,
+                token_storage_info=preview.token_storage_info,
+                allowed_tools=tools,
+                sync_mode=body.sync_mode,
+                reconcile_interval_seconds=body.reconcile_interval_seconds,
+                max_staleness_seconds=body.max_staleness_seconds,
+                max_page_bytes=body.max_page_bytes,
+                max_snapshot_bytes=body.max_snapshot_bytes,
+            )
+        except Exception:
+            if stored_secret:
+                await container.secret_store.delete_secret("agento.mcp", source_id)
+            raise
 
         connected = await container.run_initial_source_connect(rec.id)
         return container.repo.source_to_view(connected)
@@ -500,6 +515,7 @@ def build_router() -> APIRouter:
         if rec is None:
             raise HTTPException(status_code=404, detail=f"Source not found: {source_id}")
 
+        await container.sync_worker.cancel_source(source_id)
         await container.mcp_manager.close_source(source_id)
         if body.secret_token:
             try:
@@ -693,6 +709,7 @@ def build_router() -> APIRouter:
         source_id: str,
     ) -> dict[str, Any]:
         container = request.app.state.container
+        await container.sync_worker.cancel_source(source_id)
         await container.mcp_manager.close_source(source_id)
         await container.secret_store.delete_secret("agento.mcp", source_id)
         deleted = await container.repo.delete_coordinator_source(source_id)

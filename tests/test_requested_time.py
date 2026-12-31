@@ -150,3 +150,15 @@ def test_request_uses_the_users_timezone() -> None:
         timezone="America/Los_Angeles",
     )
     assert {s.start_utc[:10] for s in result.candidates} == {"2027-01-06"}
+
+
+def test_intersected_bounds_and_contradictory_bounds() -> None:
+    starts = _starts(["Thursday after 2pm and before 4pm"])
+    assert starts == ["01-07T14:00", "01-07T14:30", "01-07T15:00", "01-07T15:30"]
+    # Contradictory bounds must be treated as not_understood, never matching all slots
+    assert parse_requested_windows(["after 4pm and before 2pm"], date(2027, 1, 5)) is None
+
+
+def test_multi_week_or_does_not_cross_product_days() -> None:
+    starts = _starts(["Tuesday this week or Thursday next week"])
+    assert sorted({s[:5] for s in starts}) == ["01-05", "01-14"]

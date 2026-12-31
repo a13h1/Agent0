@@ -24,7 +24,9 @@ from agento.domain.errors import (
     ApprovalNotFoundError,
     BudgetExceededError,
     CloudConsentError,
+    CloudQuoteUnavailableError,
     RunNotFoundError,
+    TaintViolationError,
 )
 from agento.domain.models import (
     ApprovalRecord,
@@ -620,6 +622,152 @@ class Repository:
             scrubbed_at=None,
         )
 
+    async def reserve_ordinary_egress_atomic(
+        self,
+        *,
+        session_id: str,
+        run_id: str,
+        destination_host: str,
+        provider: str,
+        model_id: str,
+        request_payload_json: str,
+        reserved_microusd: int,
+        max_output_tokens: int,
+        daily_budget_microusd: int,
+    ) -> EgressLedgerRecord:
+        """Atomically verify CLOUD_OK taint + budgets and reserve DISPATCHING egress row."""
+        now_dt = self._clock().astimezone(UTC)
+        now = now_dt.isoformat()
+        today_prefix = now_dt.strftime("%Y-%m-%d")
+        egress_id = _new_id("egr")
+        payload_bytes = request_payload_json.encode("utf-8")
+        request_bytes = len(payload_bytes)
+        payload_sha256 = hashlib.sha256(payload_bytes).hexdigest()
+
+        async with self._db.transaction() as conn:
+            sess_cur = await conn.execute(
+                "SELECT taint_level FROM sessions WHERE id = ?", (session_id,)
+            )
+            sess_row = await sess_cur.fetchone()
+            if sess_row is None:
+                raise RunNotFoundError(f"Session not found: {session_id}")
+            if str(sess_row["taint_level"]) != Sensitivity.CLOUD_OK.value:
+                raise TaintViolationError(
+                    f"Blocked cloud egress to {provider}/{model_id}: "
+                    f"session {session_id} is tainted LOCAL_ONLY."
+                )
+
+            run_cur = await conn.execute(
+                "SELECT budget_microusd FROM runs WHERE id = ?", (run_id,)
+            )
+            run_row = await run_cur.fetchone()
+            if run_row is None:
+                raise RunNotFoundError(f"Run not found: {run_id}")
+            run_budget = int(run_row["budget_microusd"])
+
+            run_spent_cur = await conn.execute(
+                """
+                SELECT COALESCE(SUM(
+                    CASE
+                        WHEN dispatch_state = 'COMPLETED' THEN cost_microusd
+                        WHEN dispatch_state IN ('DISPATCHING', 'UNKNOWN') THEN reserved_microusd
+                        WHEN dispatch_state = 'FAILED' AND charge_certainty = 'SETTLED'
+                            THEN cost_microusd
+                        WHEN dispatch_state = 'FAILED' AND charge_certainty = 'UNCERTAIN'
+                            THEN reserved_microusd
+                        ELSE 0
+                    END
+                ), 0) AS total
+                FROM egress_ledger WHERE run_id = ?
+                """,
+                (run_id,),
+            )
+            run_spent_row = await run_spent_cur.fetchone()
+            run_spent = int(run_spent_row["total"]) if run_spent_row else 0
+            if run_spent >= run_budget or (
+                run_spent > 0 and run_spent + reserved_microusd > run_budget
+            ):
+                raise BudgetExceededError(
+                    f"Run {run_id} exhausted budget ({run_spent} / {run_budget} microusd)."
+                )
+
+            daily_cur = await conn.execute(
+                """
+                SELECT COALESCE(SUM(
+                    CASE
+                        WHEN dispatch_state = 'COMPLETED' THEN cost_microusd
+                        WHEN dispatch_state IN ('DISPATCHING', 'UNKNOWN') THEN reserved_microusd
+                        WHEN dispatch_state = 'FAILED' AND charge_certainty = 'SETTLED'
+                            THEN cost_microusd
+                        WHEN dispatch_state = 'FAILED' AND charge_certainty = 'UNCERTAIN'
+                            THEN reserved_microusd
+                        ELSE 0
+                    END
+                ), 0) AS total
+                FROM egress_ledger WHERE sent_at >= ?
+                """,
+                (today_prefix,),
+            )
+            daily_row = await daily_cur.fetchone()
+            daily_spent = int(daily_row["total"]) if daily_row else 0
+            if daily_spent >= daily_budget_microusd or (
+                daily_spent > 0 and daily_spent + reserved_microusd > daily_budget_microusd
+            ):
+                raise BudgetExceededError(
+                    f"Daily global budget exhausted "
+                    f"({daily_spent} / {daily_budget_microusd} microusd)."
+                )
+
+            await conn.execute(
+                """
+                INSERT INTO egress_ledger (
+                    id, run_id, session_id, destination_host, provider, model_id,
+                    request_payload_json, payload_sha256, request_bytes, consent_id,
+                    dispatch_state, charge_certainty, reserved_microusd, max_output_tokens,
+                    price_version, http_status, cost_microusd, sent_at, completed_at, scrubbed_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 'DISPATCHING', 'UNCERTAIN',
+                        ?, ?, NULL, NULL, 0, ?, NULL, NULL)
+                """,
+                (
+                    egress_id,
+                    run_id,
+                    session_id,
+                    destination_host,
+                    provider,
+                    model_id,
+                    request_payload_json,
+                    payload_sha256,
+                    request_bytes,
+                    reserved_microusd,
+                    max_output_tokens,
+                    now,
+                ),
+            )
+
+        return EgressLedgerRecord(
+            id=egress_id,
+            run_id=run_id,
+            session_id=session_id,
+            destination_host=destination_host,
+            provider=provider,
+            model_id=model_id,
+            request_payload_json=request_payload_json,
+            payload_sha256=payload_sha256,
+            request_bytes=request_bytes,
+            consent_id=None,
+            dispatch_state=CloudConsentStatus.DISPATCHING.value,
+            charge_certainty=ChargeCertainty.UNCERTAIN.value,
+            reserved_microusd=reserved_microusd,
+            max_output_tokens=max_output_tokens,
+            price_version=None,
+            http_status=None,
+            cost_microusd=0,
+            sent_at=now,
+            completed_at=None,
+            scrubbed_at=None,
+        )
+
     async def complete_egress_record(
         self,
         egress_id: str,
@@ -893,22 +1041,42 @@ class Repository:
             SELECT
                 COUNT(*) AS total_calls,
                 COALESCE(SUM(CASE WHEN is_local = 1 THEN 1 ELSE 0 END), 0) AS local_calls,
-                COALESCE(SUM(CASE WHEN is_local = 0 THEN 1 ELSE 0 END), 0) AS cloud_calls,
-                COALESCE(SUM(cost_microusd), 0) AS total_cost
+                COALESCE(SUM(CASE WHEN is_local = 0 THEN 1 ELSE 0 END), 0) AS cloud_calls
             FROM model_calls
             """
         )
         mc_row = await cur.fetchone()
-        total_model_calls = int(mc_row["total_calls"]) if mc_row else 0
         local_model_calls = int(mc_row["local_calls"]) if mc_row else 0
         cloud_model_calls = int(mc_row["cloud_calls"]) if mc_row else 0
-        total_cost_microusd = int(mc_row["total_cost"]) if mc_row else 0
 
         today_cost = await self.get_daily_spend_microusd()
 
-        cur = await self._conn.execute("SELECT COUNT(*) AS cnt FROM egress_ledger")
+        cur = await self._conn.execute(
+            """
+            SELECT
+                COUNT(*) AS cnt,
+                COALESCE(SUM(CASE WHEN consent_id IS NOT NULL THEN 1 ELSE 0 END), 0)
+                    AS consented_calls,
+                COALESCE(SUM(
+                    CASE
+                        WHEN dispatch_state = 'COMPLETED' THEN cost_microusd
+                        WHEN dispatch_state IN ('DISPATCHING', 'UNKNOWN') THEN reserved_microusd
+                        WHEN dispatch_state = 'FAILED' AND charge_certainty = 'SETTLED'
+                            THEN cost_microusd
+                        WHEN dispatch_state = 'FAILED' AND charge_certainty = 'UNCERTAIN'
+                            THEN reserved_microusd
+                        ELSE 0
+                    END
+                ), 0) AS total_egress_cost
+            FROM egress_ledger
+            """
+        )
         egr_row = await cur.fetchone()
         total_egress_calls = int(egr_row["cnt"]) if egr_row else 0
+        consented_cloud_calls = int(egr_row["consented_calls"]) if egr_row else 0
+        total_cost_microusd = int(egr_row["total_egress_cost"]) if egr_row else 0
+        cloud_model_calls += consented_cloud_calls
+        total_model_calls = local_model_calls + cloud_model_calls
 
         cur = await self._conn.execute(
             """
@@ -1867,6 +2035,24 @@ class Repository:
             )
         return enqueued
 
+    async def recover_abandoned_sources(self) -> int:
+        """On startup, reset crashed SYNCING/dirty sources (not in backoff) for immediate sync."""
+        now = self.now_iso()
+        async with self._db.transaction() as conn:
+            cur = await conn.execute(
+                """
+                UPDATE coordinator_sources
+                SET status = CASE WHEN status = 'SYNCING' THEN 'STALE' ELSE status END,
+                    next_due_at = NULL,
+                    updated_at = ?
+                WHERE consecutive_failures = 0
+                  AND status NOT IN ('DISCONNECTED', 'AUTH_ERROR', 'DISABLED_FOR_REVIEW')
+                  AND (status IN ('SYNCING', 'CONNECTING') OR dirty = 1)
+                """,
+                (now,),
+            )
+            return int(cur.rowcount or 0)
+
     async def recover_abandoned_work_items(self) -> int:
         """On startup, reset any PROCESSING work items back to PENDING (C1)."""
         now = self.now_iso()
@@ -2436,6 +2622,7 @@ class Repository:
 
     async def disable_quote_path(self, provider: str, model_id: str, reason: str) -> None:
         key = f"{provider}:{model_id}"
+        now = self.now_iso()
         async with self._db.transaction() as conn:
             await conn.execute(
                 """
@@ -2445,7 +2632,16 @@ class Repository:
                     reason = excluded.reason,
                     disabled_at = excluded.disabled_at
                 """,
-                (key, reason, self.now_iso()),
+                (key, reason, now),
+            )
+            # Invalidate and scrub any other pre-prepared consents on the disabled quote path (C3)
+            await conn.execute(
+                """
+                UPDATE cloud_consents
+                SET status = 'EXPIRED', prepared_body_json = NULL, scrubbed_at = ?
+                WHERE provider = ? AND model_id = ? AND status = 'PREPARED'
+                """,
+                (now, provider, model_id),
             )
 
     async def create_cloud_consent(
@@ -2565,6 +2761,18 @@ class Repository:
             if consent.status != CloudConsentStatus.PREPARED:
                 raise CloudConsentError(
                     f"Cloud consent {consent_id} cannot be reused (status={consent.status.value})."
+                )
+
+            # C3: enforce disabled_quote_paths at dispatch time, not only preview time
+            disabled_cur = await conn.execute(
+                "SELECT reason FROM disabled_quote_paths WHERE model_key = ?",
+                (f"{consent.provider}:{consent.model_id}",),
+            )
+            disabled_row = await disabled_cur.fetchone()
+            if disabled_row is not None:
+                raise CloudQuoteUnavailableError(
+                    f"Quote path for {consent.provider}/{consent.model_id} is disabled "
+                    f"pending review: {disabled_row['reason']}"
                 )
 
             expires_dt = datetime.fromisoformat(consent.expires_at).astimezone(UTC)

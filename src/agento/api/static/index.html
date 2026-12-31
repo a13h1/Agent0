@@ -972,7 +972,12 @@
             <button class="primary" id="confirmConnectSourceBtn" type="button">Accept Disclosure &amp; Connect</button>
           </div>
         `;
-        document.getElementById("confirmConnectSourceBtn").onclick = async () => {
+        let connectSourceInFlight = false;
+        const confirmConnectBtn = document.getElementById("confirmConnectSourceBtn");
+        confirmConnectBtn.onclick = async () => {
+          if (connectSourceInFlight) return;
+          connectSourceInFlight = true;
+          confirmConnectBtn.disabled = true;
           errBox.style.display = "none";
           try {
             await api("/api/coordinator/sources", {
@@ -984,6 +989,8 @@
             pendingDisclosurePayload = null;
             await loadCoordinatorSources();
           } catch (connectErr) {
+            connectSourceInFlight = false;
+            confirmConnectBtn.disabled = false;
             errBox.style.display = "block";
             errBox.textContent = "Connection failed: " + connectErr.message;
             announceAlert("MCP source connection failed.");

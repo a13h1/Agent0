@@ -169,10 +169,21 @@ class GeminiProvider:
                 status_code = resp.status_code
                 resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
+            if exc.response.status_code >= 500:
+                raise ProviderUncertainDeliveryError(
+                    f"Gemini HTTP {exc.response.status_code} (delivery/billing uncertain): "
+                    f"{exc.response.text[:400]}"
+                ) from exc
             raise ProviderError(
                 f"Gemini HTTP {exc.response.status_code}: {exc.response.text[:400]}"
             ) from exc
-        except (httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ReadError) as exc:
+        except (
+            httpx.TimeoutException,
+            httpx.RemoteProtocolError,
+            httpx.ReadError,
+            httpx.WriteError,
+            httpx.CloseError,
+        ) as exc:
             # Delivery and billing are uncertain after request may have left localhost (C5)
             raise ProviderUncertainDeliveryError(
                 f"Gemini delivery uncertain after transport interruption: {exc}"

@@ -518,17 +518,20 @@ def compute_available_slots(
             day_end_local = datetime.combine(cur_date, end_t)
 
             while cursor_local + slot_delta <= day_end_local and len(candidates) < limit:
-                cand_end_local = cursor_local + slot_delta
-                # C4 DST rule: never propose slot whose start or end is nonexistent or repeated
-                if (
-                    is_nonexistent_or_repeated_local_time(cursor_local, tz)
-                    or is_nonexistent_or_repeated_local_time(cand_end_local, tz)
-                ):
+                # C4 DST rule: compute end from UTC duration and reject DST-ambiguous endpoints
+                if is_nonexistent_or_repeated_local_time(cursor_local, tz):
                     cursor_local += step_delta
                     continue
 
                 cand_start_utc = cursor_local.replace(tzinfo=tz).astimezone(UTC)
-                cand_end_utc = cand_end_local.replace(tzinfo=tz).astimezone(UTC)
+                cand_end_utc = cand_start_utc + slot_delta
+                cand_end_local = cand_end_utc.astimezone(tz).replace(tzinfo=None)
+                if (
+                    cand_end_local > day_end_local
+                    or is_nonexistent_or_repeated_local_time(cand_end_local, tz)
+                ):
+                    cursor_local += step_delta
+                    continue
 
                 if cand_start_utc < win_start or cand_end_utc > win_end:
                     cursor_local += step_delta

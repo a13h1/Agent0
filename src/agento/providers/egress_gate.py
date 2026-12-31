@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from typing import Any, cast
@@ -24,7 +25,6 @@ from agento.domain.models import (
     ModelResponse,
     PreparedCloudRequest,
 )
-from agento.domain.security import Sensitivity
 from agento.providers.base import (
     CloudLLMProvider,
     calculate_max_quote_microusd,
@@ -77,8 +77,36 @@ class CloudEgressGate:
         tools: list[dict[str, Any]],
     ) -> ModelResponse:
         """Ordinary CLOUD_OK path used by HybridRouter (never passes a consent_id)."""
-        session = await self._repo.get_session(session_id)
-        if session.taint_level != Sensitivity.CLOUD_OK:
+        body = self._provider.build_request_body(
+            model_id=model_id,
+            messages=messages,
+            tools=tools,
+            max_output_tokens=self._settings.cloud_max_output_tokens,
+        )
+        payload_json = json.dumps(body, sort_keys=True, ensure_ascii=False)
+        # Reserve the worst case so an UNKNOWN outcome or concurrent run counts against budgets
+        reserved = calculate_max_quote_microusd(
+            max_input_tokens=estimate_max_input_tokens_local(
+                payload_json,
+                overhead_factor=self._settings.cloud_input_overhead_factor,
+                fixed_overhead_tokens=self._settings.cloud_input_fixed_overhead_tokens,
+            ),
+            max_output_tokens=self._settings.cloud_max_output_tokens,
+            pricing=self._settings.get_pricing(model_id, is_local=False),
+        )
+        try:
+            egress = await self._repo.reserve_ordinary_egress_atomic(
+                session_id=session_id,
+                run_id=run_id,
+                destination_host=self._provider.destination_host,
+                provider=self._provider.provider_name,
+                model_id=model_id,
+                request_payload_json=payload_json,
+                reserved_microusd=reserved,
+                max_output_tokens=self._settings.cloud_max_output_tokens,
+                daily_budget_microusd=self._daily_budget_microusd,
+            )
+        except TaintViolationError:
             await self._repo.append_audit_event(
                 run_id=run_id,
                 session_id=session_id,
@@ -91,58 +119,25 @@ class CloudEgressGate:
                     "target_model": model_id,
                 },
             )
-            raise TaintViolationError(
-                f"Blocked cloud egress to {self._provider.provider_name}/{model_id}: "
-                f"session {session_id} is tainted LOCAL_ONLY."
-            )
-
-        run = await self._repo.get_run(run_id)
-        run_spent = await self._repo.get_run_spend_microusd(run_id)
-        if run_spent >= run.budget_microusd:
-            raise BudgetExceededError(
-                f"Run {run_id} exhausted budget ({run_spent} >= {run.budget_microusd} microusd)."
-            )
-
-        daily_spent = await self._repo.get_daily_spend_microusd()
-        if daily_spent >= self._daily_budget_microusd:
-            raise BudgetExceededError(
-                f"Daily global budget exhausted "
-                f"({daily_spent} >= {self._daily_budget_microusd} microusd)."
-            )
-
-        body = self._provider.build_request_body(
-            model_id=model_id,
-            messages=messages,
-            tools=tools,
-            max_output_tokens=self._settings.cloud_max_output_tokens,
-        )
-        payload_json = json.dumps(body, sort_keys=True, ensure_ascii=False)
-        # Reserve the worst case so an UNKNOWN outcome still counts against budgets
-        reserved = calculate_max_quote_microusd(
-            max_input_tokens=estimate_max_input_tokens_local(
-                payload_json,
-                overhead_factor=self._settings.cloud_input_overhead_factor,
-                fixed_overhead_tokens=self._settings.cloud_input_fixed_overhead_tokens,
-            ),
-            max_output_tokens=self._settings.cloud_max_output_tokens,
-            pricing=self._settings.get_pricing(model_id, is_local=False),
-        )
-        egress = await self._repo.record_egress_preflight(
-            run_id=run_id,
-            session_id=session_id,
-            destination_host=self._provider.destination_host,
-            provider=self._provider.provider_name,
-            model_id=model_id,
-            request_payload_json=payload_json,
-            reserved_microusd=reserved,
-            max_output_tokens=self._settings.cloud_max_output_tokens,
-        )
+            raise
 
         try:
             http_status, response = await self._provider.send_prepared_request(
                 model_id=model_id,
                 body=body,
             )
+        except asyncio.CancelledError:
+            await asyncio.shield(
+                self._repo.complete_egress_record(
+                    egress.id,
+                    http_status=None,
+                    cost_microusd=0,
+                    dispatch_state=CloudConsentStatus.UNKNOWN,
+                    charge_certainty=ChargeCertainty.UNCERTAIN,
+                    scrub_payload=True,
+                )
+            )
+            raise
         except ProviderUncertainDeliveryError:
             await self._repo.complete_egress_record(
                 egress.id,
@@ -369,6 +364,18 @@ class CloudEgressGate:
                 model_id=consent.model_id,
                 body=body_obj,
             )
+        except asyncio.CancelledError:
+            await asyncio.shield(
+                self._repo.finalize_consent_and_scrub_atomic(
+                    consent_id=consent.id,
+                    egress_id=egress.id,
+                    final_state=CloudConsentStatus.UNKNOWN,
+                    charge_certainty=ChargeCertainty.UNCERTAIN,
+                    http_status=None,
+                    settled_microusd=consent.quoted_max_microusd,
+                )
+            )
+            raise
         except ProviderUncertainDeliveryError:
             await self._repo.finalize_consent_and_scrub_atomic(
                 consent_id=consent.id,

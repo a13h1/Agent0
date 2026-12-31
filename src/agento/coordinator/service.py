@@ -25,6 +25,7 @@ from agento.domain.models import (
     MeetingProposalRecord,
     ModelDisclosure,
     ProposalStatus,
+    RunStatus,
     SourceContextRef,
     SourceStatus,
     WorkItemStatus,
@@ -93,6 +94,7 @@ class MeetingCoordinator:
         quarantine: QuarantineExtractor,
         cascade: LocalMeetingCascade,
         client_factory: ClientFactory,
+        close_source: Callable[[str], Awaitable[None]] | None = None,
         clock: Callable[[], datetime] | None = None,
     ) -> None:
         self._settings = settings
@@ -100,6 +102,7 @@ class MeetingCoordinator:
         self._quarantine = quarantine
         self._cascade = cascade
         self._client_factory = client_factory
+        self._close_source = close_source
         self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
         self._process_lock = asyncio.Lock()
 
@@ -147,6 +150,11 @@ class MeetingCoordinator:
                     step_num=0,
                     event_type=AuditEventType.RETENTION_PURGE,
                     payload=purge_stats,
+                )
+                await self._repo.save_run_state(
+                    run.id,
+                    status=RunStatus.COMPLETED,
+                    final_response="coordinator:retention_purge:done",
                 )
         return processed
 
@@ -211,7 +219,9 @@ class MeetingCoordinator:
         """Apply the same stop, backoff, and size rules to body fetches as to source syncs."""
         category = f"email_fetch_failed:{type(exc).__name__}"
         if isinstance(exc, (McpAuthError, McpSchemaDriftError)):
-            # Halt the source; the claim query holds this item until the user reconnects
+            # Halt the source and shut down its subprocess; the claim query holds this item
+            if self._close_source is not None:
+                await self._close_source(source.id)
             is_auth = isinstance(exc, McpAuthError)
             await self._repo.update_coordinator_source_state(
                 source.id,
