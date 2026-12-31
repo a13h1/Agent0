@@ -5,26 +5,59 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>AgentO — Glass-Box Personal Agent</title>
   <style>
+    @font-face {
+      font-family: "IBM Plex Sans";
+      src: url("/static/fonts/IBMPlexSans-Regular.woff2") format("woff2");
+      font-weight: 400;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "IBM Plex Sans";
+      src: url("/static/fonts/IBMPlexSans-Medium.woff2") format("woff2");
+      font-weight: 500;
+      font-style: normal;
+      font-display: swap;
+    }
+    @font-face {
+      font-family: "IBM Plex Sans";
+      src: url("/static/fonts/IBMPlexSans-SemiBold.woff2") format("woff2");
+      font-weight: 600;
+      font-style: normal;
+      font-display: swap;
+    }
     :root {
       --bg: #0b0f17;
       --panel: #121826;
       --panel-2: #192235;
       --border: #26324a;
       --text: #e6edf7;
-      --muted: #8fa1be;
+      --muted: #9eb0cc;
       --accent: #4f8cff;
+      --accent-btn: #2563eb;
       --green: #22c55e;
       --amber: #f59e0b;
-      --red: #ef4444;
+      --red: #ff7b7b;
+      --red-btn: #b91c1c;
+      --focus: #93c5fd;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sp-1: 8px;
+      --sp-2: 12px;
+      --sp-3: 16px;
+      --sp-4: 24px;
+      --sp-5: 32px;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
       color: var(--text);
       line-height: 1.5;
+    }
+    :focus-visible {
+      outline: 3px solid var(--focus);
+      outline-offset: 2px;
     }
     header {
       display: flex;
@@ -50,10 +83,14 @@
     nav {
       display: flex; gap: 4px; padding: 10px 24px; border-bottom: 1px solid var(--border);
       background: #0e1420;
+      overflow-x: auto;
+      -webkit-overflow-scrolling: touch;
+      scrollbar-width: thin;
     }
     nav button {
       background: transparent; color: var(--muted); border: 1px solid transparent;
-      padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px;
+      padding: 10px 14px; min-height: 44px; min-width: 44px; white-space: nowrap; flex-shrink: 0;
+      border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 14px;
     }
     nav button.active {
       background: var(--panel-2); color: var(--text); border-color: var(--border);
@@ -63,6 +100,80 @@
     .tab.active { display: block; }
 
     .grid-2 { display: grid; grid-template-columns: 320px 1fr; gap: 18px; }
+    @media (max-width: 959px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    .coord-workspace {
+      max-width: 820px;
+      margin: 0 auto var(--sp-5);
+      display: flex;
+      flex-direction: column;
+      gap: var(--sp-4);
+      font-size: 16px;
+    }
+    .coord-section {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: var(--sp-3);
+    }
+    .coord-section h3, .coord-section h4 {
+      margin: 0 0 var(--sp-2);
+      font-size: 18px;
+    }
+    .coord-controls {
+      display: flex;
+      gap: var(--sp-1);
+      flex-wrap: wrap;
+      align-items: center;
+      margin-top: var(--sp-2);
+    }
+    .coord-workspace button,
+    .coord-workspace summary {
+      min-height: 44px;
+      min-width: 44px;
+      font-size: 16px;
+    }
+    .coord-source-row {
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: var(--sp-2);
+      margin-top: var(--sp-2);
+    }
+    .coord-disclosure {
+      background: var(--panel-2);
+      border: 1px solid var(--amber);
+      border-radius: 8px;
+      padding: var(--sp-3);
+      margin-top: var(--sp-2);
+    }
+    .coord-error {
+      color: var(--red);
+      background: var(--panel-2);
+      border: 1px solid var(--red);
+      border-radius: 8px;
+      padding: var(--sp-2);
+      margin-top: var(--sp-2);
+      font-size: 16px;
+    }
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+    @media (max-width: 599px) {
+      header { padding: 12px 14px; flex-wrap: wrap; gap: 8px; }
+      nav { padding: 8px 12px; }
+      main { padding: 0 12px 48px; }
+      .coord-controls button { width: 100%; }
+    }
     .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 14px; margin-bottom: 20px; }
     .card {
       background: var(--panel); border: 1px solid var(--border);
@@ -77,10 +188,10 @@
       font-family: inherit; font-size: 14px;
     }
     button.primary {
-      background: var(--accent); color: #fff; border: none; border-radius: 8px;
-      padding: 9px 16px; font-weight: 600; cursor: pointer;
+      background: var(--accent-btn); color: #fff; border: none; border-radius: 8px;
+      padding: 10px 16px; font-weight: 600; cursor: pointer;
     }
-    button.danger { background: var(--red); color: #fff; border: none; border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+    button.danger { background: var(--red-btn); color: #fff; border: none; border-radius: 8px; padding: 10px 14px; font-weight: 600; cursor: pointer; }
     button.success { background: var(--green); color: #041309; border: none; border-radius: 8px; padding: 8px 14px; font-weight: 700; cursor: pointer; }
     button.secondary { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; cursor: pointer; }
 
@@ -125,14 +236,16 @@
     <div class="status-strip" id="healthStrip">Loading status...</div>
   </header>
 
-  <nav>
-    <button class="active" data-tab="run">Run &amp; Live Trace</button>
-    <button data-tab="approvals">Pending Approvals <span id="approvalBadge" class="pill warn" style="margin-left:6px">0</span></button>
-    <button data-tab="egress">Cloud Egress Ledger</button>
-    <button data-tab="metrics">Cost &amp; Reliability</button>
+  <nav role="tablist" aria-label="AgentO workspace sections">
+    <button id="tabBtn-run" role="tab" aria-selected="true" aria-controls="tab-run" tabindex="0" class="active" data-tab="run">Run &amp; Live Trace</button>
+    <button id="tabBtn-approvals" role="tab" aria-selected="false" aria-controls="tab-approvals" tabindex="-1" data-tab="approvals">Pending Approvals <span id="approvalBadge" class="pill warn" style="margin-left:6px">0</span></button>
+    <button id="tabBtn-egress" role="tab" aria-selected="false" aria-controls="tab-egress" tabindex="-1" data-tab="egress">Cloud Egress Ledger</button>
+    <button id="tabBtn-metrics" role="tab" aria-selected="false" aria-controls="tab-metrics" tabindex="-1" data-tab="metrics">Cost &amp; Reliability</button>
   </nav>
 
   <main>
+    <div id="coordLiveStatus" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+    <div id="coordLiveAlert" class="sr-only" role="alert" aria-live="assertive" aria-atomic="true"></div>
     <div id="authBanner" class="auth-banner" role="alert">
       <h4>Authentication Required (401 Unauthorized)</h4>
       <p>
@@ -148,7 +261,122 @@
     </div>
 
     <!-- Tab 1: Run & Live Trace -->
-    <section id="tab-run" class="tab active">
+    <section id="tab-run" role="tabpanel" aria-labelledby="tabBtn-run" class="tab active">
+      <!-- Meeting Coordinator Workspace (Proposal-first + MCP Setup + Availability) -->
+      <div id="coordinatorWorkspace" class="coord-workspace">
+        <!-- Proposal-first primary work surface (D7 / D27 exact headings; no RED1 feedback controls) -->
+        <div id="proposalWorkspaceSection" class="coord-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <h3>Suggested meeting</h3>
+            <div class="coord-controls" style="margin-top:0">
+              <span id="proposalFreshnessBadge" class="pill">Checking freshness...</span>
+              <button class="secondary" id="refreshProposalsBtn" type="button">Refresh Proposals</button>
+            </div>
+          </div>
+          <div id="proposalWorkspaceState">Loading meeting suggestions...</div>
+        </div>
+
+        <div id="mcpSetupSection" class="coord-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <h3>Read-Only MCP Sources</h3>
+            <div class="coord-controls" style="margin-top:0">
+              <button class="secondary" id="refreshSourcesBtn" type="button">Refresh Sources</button>
+              <button class="primary" id="toggleConnectSourceBtn" type="button">Connect Read-Only Source</button>
+            </div>
+          </div>
+          <div id="mcpSourcesState" aria-live="polite">Loading connected sources...</div>
+          <form id="mcpConnectForm" style="display:none;margin-top:16px">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px">
+              <label>Source Type
+                <select id="mcpKind">
+                  <option value="calendar">Calendar (Read-Only MCP)</option>
+                  <option value="email">Email (Read-Only MCP)</option>
+                </select>
+              </label>
+              <label>Display Name
+                <input id="mcpDisplayName" placeholder="Work Calendar" required />
+              </label>
+              <label>Publisher / Source
+                <input id="mcpPublisher" placeholder="Verified MCP Publisher" required />
+              </label>
+              <label>Pinned Version
+                <input id="mcpVersion" placeholder="1.0.0" required />
+              </label>
+            </div>
+            <div style="margin-top:12px">
+              <label>Pinned Launch Command (JSON array of argv)
+                <input id="mcpLaunchCmd" placeholder='["/path/to/mcp-server", "--stdio"]' required />
+              </label>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px">
+              <label>Read-Only Scopes (comma-separated)
+                <input id="mcpScopes" placeholder="calendar.readonly" required />
+              </label>
+              <label>Token Storage Location
+                <input id="mcpTokenStorage" value="macOS Keychain (agento.mcp)" required />
+              </label>
+            </div>
+            <div style="margin-top:12px">
+              <label>Readable Data Scope Summary
+                <input id="mcpReadableSummary" placeholder="Calendar events within the 14-day window" required />
+              </label>
+            </div>
+            <div style="margin-top:12px">
+              <label>Pinned Allowed Tools (JSON map tool -&gt; SHA-256)
+                <input id="mcpAllowedTools" placeholder='{"calendar_list_events":"..."}' />
+              </label>
+            </div>
+            <div class="coord-controls">
+              <button class="secondary" id="previewDisclosureBtn" type="button">Review Trust Disclosure</button>
+              <button class="secondary" id="cancelConnectSourceBtn" type="button">Cancel</button>
+            </div>
+            <div id="mcpDisclosureBox" class="coord-disclosure" style="display:none"></div>
+            <div id="mcpConnectError" class="coord-error" style="display:none" role="alert"></div>
+          </form>
+        </div>
+
+        <div id="availabilitySection" class="coord-section">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+            <h3>Availability Rules</h3>
+            <span id="availabilityBadge" class="pill warn">Unconfigured</span>
+          </div>
+          <p class="muted" id="availabilityHint">Set your time zone, working hours, and meeting lengths before suggestions can be generated.</p>
+          <form id="availabilityForm">
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px">
+              <label>Time Zone (IANA)
+                <input id="availTimezone" required />
+              </label>
+              <label>Work Start (HH:MM)
+                <input id="availStart" value="09:00" required />
+              </label>
+              <label>Work End (HH:MM)
+                <input id="availEnd" value="17:00" required />
+              </label>
+              <label>Default Duration (min)
+                <select id="availDuration">
+                  <option value="15">15 min</option>
+                  <option value="30" selected>30 min</option>
+                  <option value="45">45 min</option>
+                  <option value="60">60 min</option>
+                </select>
+              </label>
+              <label>Buffer (min)
+                <input id="availBuffer" type="number" min="0" max="120" value="0" />
+              </label>
+            </div>
+            <div class="coord-controls">
+              <label style="display:flex;align-items:center;gap:8px">
+                <input type="checkbox" id="availTentativeBusy" checked style="width:auto" />
+                Treat tentative invitations as soft conflicts
+              </label>
+              <button class="primary" id="saveAvailabilityBtn" type="submit">Save Availability Rules</button>
+            </div>
+            <div id="availStatusMsg" class="muted" style="margin-top:8px"></div>
+            <div id="availErrorMsg" class="coord-error" style="display:none" role="alert"></div>
+          </form>
+        </div>
+      </div>
+
       <div class="grid-2">
         <div class="card">
           <h3 style="margin-top:0">Sessions</h3>
@@ -190,7 +418,7 @@
     </section>
 
     <!-- Tab 2: Pending Approvals -->
-    <section id="tab-approvals" class="tab">
+    <section id="tab-approvals" role="tabpanel" aria-labelledby="tabBtn-approvals" class="tab">
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <h3 style="margin:0">L2 High-Impact Approval Gate</h3>
@@ -202,16 +430,18 @@
     </section>
 
     <!-- Tab 3: Cloud Egress Ledger -->
-    <section id="tab-egress" class="tab">
+    <section id="tab-egress" role="tabpanel" aria-labelledby="tabBtn-egress" class="tab">
       <div class="card">
         <div style="display:flex;justify-content:space-between;align-items:center">
           <h3 style="margin:0">Cloud Egress Ledger</h3>
           <button class="secondary" id="refreshEgressBtn">Refresh</button>
         </div>
-        <p class="muted">Every single payload that ever left <code>127.0.0.1</code> is logged here before transmission.</p>
+        <p id="egressRetentionNotice" class="muted">Scrubbed means logical removal from AgentO's active database and UI; external backups, filesystem snapshots, and residual storage bytes are excluded.</p>
+        <div id="egressWalWarning" class="coord-disclosure" style="display:none" role="status"></div>
+        <div id="egressErrorBanner" class="coord-error" style="display:none" role="alert"></div>
         <table>
           <thead>
-            <tr><th>Sent (UTC)</th><th>Destination</th><th>Model</th><th>Bytes</th><th>HTTP</th><th>Cost</th><th>Payload</th></tr>
+            <tr><th>Sent (UTC)</th><th>Destination</th><th>Model</th><th>Bytes</th><th>State</th><th>Cost</th><th>Digest &amp; Retention</th></tr>
           </thead>
           <tbody id="egressTableBody"></tbody>
         </table>
@@ -219,7 +449,7 @@
     </section>
 
     <!-- Tab 4: Cost & Reliability Metrics -->
-    <section id="tab-metrics" class="tab">
+    <section id="tab-metrics" role="tabpanel" aria-labelledby="tabBtn-metrics" class="tab">
       <div class="cards" id="metricsCards"></div>
       <div class="grid-2">
         <div class="card">
@@ -289,16 +519,47 @@
       alert("Request failed: " + (err ? err.message : String(err)));
     }
 
-    // Tab switching
-    document.querySelectorAll("nav button").forEach(btn => {
-      btn.addEventListener("click", () => {
-        document.querySelectorAll("nav button").forEach(b => b.classList.remove("active"));
-        document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
-        btn.classList.add("active");
-        document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
-        if (btn.dataset.tab === "approvals") loadApprovals().catch(handleUiError);
-        if (btn.dataset.tab === "egress") loadEgress().catch(handleUiError);
-        if (btn.dataset.tab === "metrics") loadMetrics().catch(handleUiError);
+    function announcePolite(msg) {
+      const el = document.getElementById("coordLiveStatus");
+      if (el) el.textContent = msg;
+    }
+    function announceAlert(msg) {
+      const el = document.getElementById("coordLiveAlert");
+      if (el) el.textContent = msg;
+    }
+
+    // Accessible WAI-ARIA tablist switching (Tab, ArrowLeft/ArrowRight, Home/End)
+    const tabButtons = Array.from(document.querySelectorAll("nav[role='tablist'] button[role='tab']"));
+    function activateTab(btn, { focus = false } = {}) {
+      tabButtons.forEach(b => {
+        const isTarget = b === btn;
+        b.classList.toggle("active", isTarget);
+        b.setAttribute("aria-selected", isTarget ? "true" : "false");
+        b.setAttribute("tabindex", isTarget ? "0" : "-1");
+      });
+      document.querySelectorAll(".tab").forEach(t => t.classList.remove("active"));
+      document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+      if (focus) btn.focus();
+      if (btn.dataset.tab === "approvals") loadApprovals().catch(handleUiError);
+      if (btn.dataset.tab === "egress") loadEgress().catch(handleUiError);
+      if (btn.dataset.tab === "metrics") loadMetrics().catch(handleUiError);
+    }
+    tabButtons.forEach((btn, idx) => {
+      btn.addEventListener("click", () => activateTab(btn));
+      btn.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowRight") {
+          e.preventDefault();
+          activateTab(tabButtons[(idx + 1) % tabButtons.length], { focus: true });
+        } else if (e.key === "ArrowLeft") {
+          e.preventDefault();
+          activateTab(tabButtons[(idx - 1 + tabButtons.length) % tabButtons.length], { focus: true });
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          activateTab(tabButtons[0], { focus: true });
+        } else if (e.key === "End") {
+          e.preventDefault();
+          activateTab(tabButtons[tabButtons.length - 1], { focus: true });
+        }
       });
     });
 
@@ -457,23 +718,58 @@
     };
 
     async function loadEgress() {
-      const rows = await api("/api/egress?limit=50");
       const tbody = document.getElementById("egressTableBody");
-      if (rows.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" class="muted">0 outbound cloud calls recorded. All activity has stayed strictly on localhost.</td></tr>`;
-        return;
+      const noticeEl = document.getElementById("egressRetentionNotice");
+      const walEl = document.getElementById("egressWalWarning");
+      const errEl = document.getElementById("egressErrorBanner");
+      errEl.style.display = "none";
+      walEl.style.display = "none";
+      tbody.innerHTML = `<tr><td colspan="7" class="muted">Loading local cloud egress history...</td></tr>`;
+      try {
+        const data = await api("/api/egress?limit=50");
+        if (data.retention_notice) {
+          noticeEl.textContent = data.retention_notice;
+        }
+        if (data.wal_checkpoint_warning) {
+          walEl.style.display = "block";
+          walEl.textContent = "WAL checkpoint warning (non-blocking): " + data.wal_checkpoint_warning;
+        }
+        const rows = data.records || [];
+        if (rows.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="7" class="muted">0 outbound cloud calls recorded. All activity has stayed strictly on localhost.</td></tr>`;
+          return;
+        }
+        tbody.innerHTML = rows.map(r => {
+          const statePill = r.dispatch_state === "UNKNOWN"
+            ? `<span class="pill err">UNKNOWN (${escapeHtml(r.charge_certainty)})</span>`
+            : r.dispatch_state === "COMPLETED"
+            ? `<span class="pill local">COMPLETED</span>`
+            : `<span class="pill warn">${escapeHtml(r.dispatch_state)}</span>`;
+          const costDisplay = r.dispatch_state === "UNKNOWN"
+            ? `${fmtUsd(r.reserved_microusd)} (reserved/uncertain)`
+            : fmtUsd(r.cost_microusd);
+          return `
+            <tr>
+              <td class="muted">${escapeHtml(r.sent_at)}</td>
+              <td><code>${escapeHtml(r.destination_host)}</code></td>
+              <td><code>${escapeHtml(r.model_id)}</code></td>
+              <td>${r.request_bytes}</td>
+              <td>${statePill}</td>
+              <td>${escapeHtml(costDisplay)}</td>
+              <td>
+                <span class="pill local">${escapeHtml(r.payload_state)}</span>
+                <div class="muted" style="margin-top:4px">SHA-256: <code>${escapeHtml((r.payload_sha256 || "").slice(0, 16))}...</code></div>
+              </td>
+            </tr>
+          `;
+        }).join("");
+      } catch (e) {
+        if (e && e.status === 401) return;
+        tbody.innerHTML = "";
+        errEl.style.display = "block";
+        errEl.textContent = "Egress history unavailable (migration/scrub error): " + e.message;
+        announceAlert("Cloud egress history unavailable due to migration error.");
       }
-      tbody.innerHTML = rows.map(r => `
-        <tr>
-          <td class="muted">${escapeHtml(r.sent_at)}</td>
-          <td><code>${escapeHtml(r.destination_host)}</code></td>
-          <td><code>${escapeHtml(r.model_id)}</code></td>
-          <td>${r.request_bytes}</td>
-          <td>${r.http_status ?? "pending"}</td>
-          <td>${fmtUsd(r.cost_microusd)}</td>
-          <td><details><summary>Inspect JSON</summary><pre>${escapeHtml(r.request_payload_json)}</pre></details></td>
-        </tr>
-      `).join("");
     }
 
     async function loadMetrics() {
@@ -558,9 +854,425 @@
     document.getElementById("refreshApprovalsBtn").onclick = () => loadApprovals().catch(handleUiError);
     document.getElementById("refreshEgressBtn").onclick = () => loadEgress().catch(handleUiError);
 
+    // ── MCP Provider Setup (US1) ──────────────────────────────────────────────
+    let pendingDisclosurePayload = null;
+
+    function sourceStatusBadge(s) {
+      if (s.status === "FRESH" && !s.dirty) return `<span class="pill local">FRESH</span>`;
+      if (s.status === "SYNCING" || s.status === "CONNECTING") return `<span class="pill cloud">${escapeHtml(s.status)}</span>`;
+      if (s.status === "AUTH_ERROR" || s.status === "DISABLED_FOR_REVIEW") return `<span class="pill err">${escapeHtml(s.status)}</span>`;
+      return `<span class="pill warn">${escapeHtml(s.dirty ? "DIRTY / STALE" : s.status)}</span>`;
+    }
+
+    async function loadCoordinatorSources() {
+      const box = document.getElementById("mcpSourcesState");
+      if (!box) return;
+      box.innerHTML = `<p class="muted">Checking read-only MCP source status...</p>`;
+      try {
+        const sources = await api("/api/coordinator/sources");
+        if (sources.length === 0) {
+          box.innerHTML = `<p class="muted">No read-only email or calendar MCP provider is connected yet. Providers without a compatible read-only MCP server stay disconnected (no direct API fallback).</p>`;
+          announcePolite("No read-only MCP providers connected.");
+          return;
+        }
+        const unhealthy = sources.filter(s => !s.is_fresh);
+        const partialBanner = unhealthy.length > 0 && unhealthy.length < sources.length
+          ? `<div class="coord-error" role="status">Partial coverage: ${escapeHtml(unhealthy.map(s => s.display_name).join(", "))} unavailable or stale; unaffected sources remain active.</div>`
+          : "";
+        box.innerHTML = partialBanner + sources.map(s => `
+          <div class="coord-source-row" data-source-id="${escapeHtml(s.id)}">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+              <strong>${escapeHtml(s.display_name)} (${escapeHtml(s.kind)})</strong>
+              ${sourceStatusBadge(s)}
+            </div>
+            <div class="muted" style="margin-top:6px">
+              Publisher: ${escapeHtml(s.publisher)} · Version: <code>${escapeHtml(s.server_version)}</code> ·
+              Scopes: <code>${escapeHtml(s.read_only_scopes.join(", "))}</code>
+            </div>
+            <div class="muted" style="margin-top:4px">
+              Last successful reconciliation: ${escapeHtml(s.last_success_at || "not yet synced")}
+              ${s.last_error_category ? ` · Error: <span style="color:var(--red)">${escapeHtml(s.last_error_category)}</span>` : ""}
+            </div>
+            <div class="coord-controls">
+              <button class="secondary" type="button" onclick="disconnectSource('${escapeHtml(s.id)}')">Disconnect</button>
+            </div>
+          </div>
+        `).join("");
+        announcePolite(`Loaded ${sources.length} read-only MCP source status records.`);
+      } catch (e) {
+        if (e && e.status === 401) return;
+        box.innerHTML = `<div class="coord-error" role="alert">Unable to load MCP source status: ${escapeHtml(e.message)}</div>`;
+        announceAlert("Unable to load MCP source status.");
+      }
+    }
+
+    window.disconnectSource = async function(sourceId) {
+      try {
+        await api(`/api/coordinator/sources/${encodeURIComponent(sourceId)}`, { method: "DELETE" });
+        await loadCoordinatorSources();
+      } catch (e) {
+        handleUiError(e);
+      }
+    };
+
+    function readMcpFormPayload() {
+      const launchCmd = JSON.parse(document.getElementById("mcpLaunchCmd").value.trim());
+      const scopes = document.getElementById("mcpScopes").value.split(",").map(s => s.trim()).filter(Boolean);
+      const rawTools = document.getElementById("mcpAllowedTools").value.trim();
+      const allowedTools = rawTools ? JSON.parse(rawTools) : {};
+      return {
+        kind: document.getElementById("mcpKind").value,
+        display_name: document.getElementById("mcpDisplayName").value.trim(),
+        publisher: document.getElementById("mcpPublisher").value.trim(),
+        server_version: document.getElementById("mcpVersion").value.trim(),
+        launch_command: launchCmd,
+        read_only_scopes: scopes,
+        readable_data_summary: document.getElementById("mcpReadableSummary").value.trim(),
+        token_storage_info: document.getElementById("mcpTokenStorage").value.trim(),
+        allowed_tools: allowedTools,
+        inspect_live_tools: Object.keys(allowedTools).length === 0,
+      };
+    }
+
+    document.getElementById("refreshSourcesBtn").onclick = () => loadCoordinatorSources();
+    document.getElementById("toggleConnectSourceBtn").onclick = () => {
+      const form = document.getElementById("mcpConnectForm");
+      form.style.display = form.style.display === "none" ? "block" : "none";
+    };
+    document.getElementById("cancelConnectSourceBtn").onclick = () => {
+      document.getElementById("mcpConnectForm").style.display = "none";
+      document.getElementById("mcpDisclosureBox").style.display = "none";
+      document.getElementById("mcpConnectError").style.display = "none";
+      pendingDisclosurePayload = null;
+    };
+
+    document.getElementById("previewDisclosureBtn").onclick = async () => {
+      const errBox = document.getElementById("mcpConnectError");
+      const discBox = document.getElementById("mcpDisclosureBox");
+      errBox.style.display = "none";
+      discBox.style.display = "none";
+      try {
+        const payload = readMcpFormPayload();
+        const preview = await api("/api/coordinator/sources/preview-disclosure", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        pendingDisclosurePayload = { ...payload, allowed_tools: preview.allowed_tools };
+        discBox.style.display = "block";
+        discBox.innerHTML = `
+          <h4>Trust Boundary Disclosure (Confirm Before Connecting)</h4>
+          <p><strong>Publisher:</strong> ${escapeHtml(preview.publisher)} · <strong>Pinned Version:</strong> <code>${escapeHtml(preview.server_version)}</code></p>
+          <p><strong>Launch Command:</strong> <code>${escapeHtml(JSON.stringify(preview.launch_command))}</code></p>
+          <p><strong>Read-Only Scopes:</strong> <code>${escapeHtml(preview.read_only_scopes.join(", "))}</code></p>
+          <p><strong>Readable Data:</strong> ${escapeHtml(preview.readable_data_summary)}</p>
+          <p><strong>Token Storage:</strong> ${escapeHtml(preview.token_storage_info)}</p>
+          <p>${escapeHtml(preview.trust_boundary_notice)}</p>
+          <div class="coord-controls">
+            <button class="primary" id="confirmConnectSourceBtn" type="button">Accept Disclosure &amp; Connect</button>
+          </div>
+        `;
+        document.getElementById("confirmConnectSourceBtn").onclick = async () => {
+          errBox.style.display = "none";
+          try {
+            await api("/api/coordinator/sources", {
+              method: "POST",
+              body: JSON.stringify({ ...pendingDisclosurePayload, disclosure_accepted: true }),
+            });
+            document.getElementById("mcpConnectForm").style.display = "none";
+            discBox.style.display = "none";
+            pendingDisclosurePayload = null;
+            await loadCoordinatorSources();
+          } catch (connectErr) {
+            errBox.style.display = "block";
+            errBox.textContent = "Connection failed: " + connectErr.message;
+            announceAlert("MCP source connection failed.");
+          }
+        };
+      } catch (e) {
+        errBox.style.display = "block";
+        errBox.textContent = "Unsupported or invalid MCP server configuration: " + e.message;
+        announceAlert("Invalid MCP source configuration.");
+      }
+    };
+
+    // ── Availability Settings (US2 / T11) ─────────────────────────────────────
+    async function loadAvailabilitySettings() {
+      const badge = document.getElementById("availabilityBadge");
+      if (!badge) return;
+      try {
+        const prof = await api("/api/coordinator/availability");
+        document.getElementById("availTimezone").value = prof.timezone || "UTC";
+        const mon = prof.working_hours && prof.working_hours.mon ? prof.working_hours.mon : { start: "09:00", end: "17:00" };
+        document.getElementById("availStart").value = mon.start || "09:00";
+        document.getElementById("availEnd").value = mon.end || "17:00";
+        document.getElementById("availDuration").value = String(prof.default_duration_minutes || 30);
+        document.getElementById("availBuffer").value = String(prof.buffer_minutes || 0);
+        document.getElementById("availTentativeBusy").checked = Boolean(prof.treat_tentative_as_busy);
+        if (prof.configured) {
+          badge.className = "pill local";
+          badge.textContent = `Configured (${prof.timezone})`;
+          document.getElementById("availabilityHint").textContent = "Working hours and conflict rules are active. Updating rules automatically rechecks open proposals.";
+        } else {
+          badge.className = "pill warn";
+          badge.textContent = "Setup Required";
+        }
+      } catch (e) {
+        if (e && e.status === 401) return;
+        badge.className = "pill err";
+        badge.textContent = "Error";
+      }
+    }
+
+    document.getElementById("availabilityForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = document.getElementById("availErrorMsg");
+      const okEl = document.getElementById("availStatusMsg");
+      errEl.style.display = "none";
+      okEl.textContent = "";
+      const start = document.getElementById("availStart").value.trim();
+      const end = document.getElementById("availEnd").value.trim();
+      const dur = Number(document.getElementById("availDuration").value);
+      const buf = Number(document.getElementById("availBuffer").value || "0");
+      const working_hours = {
+        mon: { enabled: true, start, end },
+        tue: { enabled: true, start, end },
+        wed: { enabled: true, start, end },
+        thu: { enabled: true, start, end },
+        fri: { enabled: true, start, end },
+        sat: { enabled: false, start, end },
+        sun: { enabled: false, start, end },
+      };
+      try {
+        const res = await api("/api/coordinator/availability", {
+          method: "PUT",
+          body: JSON.stringify({
+            timezone: document.getElementById("availTimezone").value.trim(),
+            working_hours,
+            default_duration_minutes: dur,
+            allowed_durations_minutes: [15, 30, 45, 60],
+            buffer_minutes: buf,
+            treat_tentative_as_busy: document.getElementById("availTentativeBusy").checked,
+            search_horizon_days: 14,
+          }),
+        });
+        okEl.textContent = `Saved (${res.timezone}). Rechecked ${res.rechecked_proposals} open proposal(s).`;
+        announcePolite("Availability rules saved.");
+        await loadAvailabilitySettings();
+        if (typeof loadCoordinatorProposals === "function") {
+          await loadCoordinatorProposals();
+        }
+      } catch (err) {
+        errEl.style.display = "block";
+        errEl.textContent = "Invalid availability rules: " + err.message;
+        announceAlert("Invalid availability rules.");
+      }
+    });
+
+    // ── Proposal-First Coordinator Workspace (US3 / D7 / D27) ────────────────
+    async function loadCoordinatorProposals() {
+      const container = document.getElementById("proposalWorkspaceState");
+      const freshBadge = document.getElementById("proposalFreshnessBadge");
+      if (!container || !freshBadge) return;
+      container.innerHTML = `<p class="muted">Checking calendar freshness and scheduling proposals...</p>`;
+      try {
+        const ws = await api("/api/coordinator/proposals");
+        if (ws.sources_fresh) {
+          freshBadge.className = "pill local";
+          freshBadge.textContent = `Fresh (${ws.checked_at})`;
+        } else if (ws.stale_sources && ws.stale_sources.length > 0) {
+          freshBadge.className = "pill warn";
+          freshBadge.textContent = `Stale: ${ws.stale_sources.join(", ")}`;
+        } else {
+          freshBadge.className = "pill";
+          freshBadge.textContent = "No calendar synced";
+        }
+
+        if (!ws.availability_configured) {
+          container.innerHTML = `
+            <div class="coord-disclosure" role="status">
+              <p>Availability rules are not configured yet. Set your working hours and meeting lengths to enable reliable proposals.</p>
+              <a href="#availabilitySection" style="color:var(--focus);font-weight:600">Go to Availability Rules</a>
+            </div>
+          `;
+          announcePolite("Availability rules required before generating proposals.");
+          return;
+        }
+
+        if (!ws.proposals || ws.proposals.length === 0) {
+          container.innerHTML = `<p class="muted">No relevant scheduling changes or proposals yet. Last checked: ${escapeHtml(ws.checked_at)}.</p>`;
+          announcePolite("No meeting proposals available.");
+          return;
+        }
+
+        const primary = ws.proposals[0];
+        const staleBanner = primary.status === "STALE"
+          ? `<div class="coord-error" role="alert">Stale proposal (${escapeHtml(primary.stale_reason || "calendar changed")}): refresh sync before acting on this suggestion.</div>`
+          : primary.status === "INCOMPLETE"
+          ? `<div class="coord-error" role="status">Incomplete suggestion (${escapeHtml(primary.stale_reason || "local extraction incomplete")}): no cloud call was made automatically.</div>`
+          : "";
+
+        const slotHtml = primary.suggested_start_utc && primary.suggested_end_utc
+          ? `<p style="font-size:18px;font-weight:600;margin:8px 0"><code>${escapeHtml(primary.suggested_start_utc)}</code> &rarr; <code>${escapeHtml(primary.suggested_end_utc)}</code></p>`
+          : `<p class="muted">No single confirmed slot selected.</p>`;
+
+        const modelInfo = primary.model_disclosure
+          ? `<p class="muted">Model: <code>${escapeHtml(primary.model_disclosure.model_id)}</code> (${escapeHtml(primary.model_disclosure.tier)}) · ${escapeHtml(primary.model_disclosure.cost_label)}</p>`
+          : "";
+
+        const ctxItems = (primary.source_context || []).map(c =>
+          `<li><strong>${escapeHtml(c.kind)}</strong>: ${escapeHtml(c.label)} (<code>${escapeHtml(c.item_id)}</code>)</li>`
+        ).join("") || `<li class="muted">No source context linked.</li>`;
+
+        const altItems = (primary.alternatives || []).map(a =>
+          `<li><code>${escapeHtml(a.start_utc)}</code> &rarr; <code>${escapeHtml(a.end_utc)}</code> — ${escapeHtml(a.note || a.timezone)}</li>`
+        ).join("") || `<li class="muted">No alternative slots listed.</li>`;
+
+        const isPhone = window.innerWidth < 600;
+        const sourceContextBlock = isPhone
+          ? `<details><summary>Source context</summary><ul>${ctxItems}</ul></details>`
+          : `<h4>Source context</h4><ul>${ctxItems}</ul>`;
+
+        const cloudActionBlock = primary.status === "NEEDS_CLOUD_CONSENT"
+          ? `<div id="cloudPreviewSection" style="margin-top:16px">
+               <h4>Cloud release preview</h4>
+               <div id="cloudPreviewContainer">
+                 <p class="muted">Local reasoning marked this case ambiguous. You may inspect an exact cloud payload &amp; cost preview before granting one-use consent.</p>
+                 <div class="coord-controls">
+                   <button class="primary" id="prepareCloudPreviewBtn" type="button" data-proposal-id="${escapeHtml(primary.id)}">Prepare Cloud Release Preview</button>
+                 </div>
+               </div>
+             </div>`
+          : `<div id="cloudPreviewSection" style="margin-top:16px"><p class="muted">Cloud release is not needed for this proposal.</p></div>`;
+
+        container.innerHTML = `
+          ${staleBanner}
+          <div data-proposal-id="${escapeHtml(primary.id)}" data-proposal-status="${escapeHtml(primary.status)}">
+            ${slotHtml}
+            <h4>Why it fits</h4>
+            <p>${escapeHtml(primary.why_it_fits)}</p>
+            ${modelInfo}
+            ${sourceContextBlock}
+            <h4>Other times</h4>
+            <ul>${altItems}</ul>
+            ${cloudActionBlock}
+          </div>
+        `;
+        if (typeof bindCloudPreviewControls === "function") {
+          bindCloudPreviewControls(primary.id);
+        }
+        announcePolite(`Meeting proposal status: ${primary.status}.`);
+      } catch (e) {
+        if (e && e.status === 401) return;
+        container.innerHTML = `<div class="coord-error" role="alert">Failed to load meeting proposals: ${escapeHtml(e.message)}</div>`;
+        announceAlert("Failed to load meeting proposals.");
+      }
+    }
+
+    // ── Inline One-Use Cloud Release Preview & Consent (US4 / D8 / D14) ──────
+    let activeCloudPreview = null;
+    let cloudDecisionInFlight = false;
+
+    function bindCloudPreviewControls(proposalId) {
+      const btn = document.getElementById("prepareCloudPreviewBtn");
+      if (!btn) return;
+      btn.onclick = async () => {
+        const box = document.getElementById("cloudPreviewContainer");
+        if (!box) return;
+        box.innerHTML = `<p class="muted">Preparing exact outbound payload and verified cost quote...</p>`;
+        try {
+          const prev = await api(`/api/coordinator/proposals/${encodeURIComponent(proposalId)}/cloud-preview`, {
+            method: "POST",
+            body: JSON.stringify({}),
+          });
+          activeCloudPreview = prev;
+          cloudDecisionInFlight = false;
+          renderCloudPreview(box, prev);
+        } catch (err) {
+          box.innerHTML = `<div class="coord-error" role="alert">Cloud preview unavailable (zero egress): ${escapeHtml(err.message)}</div>`;
+          announceAlert("Cloud release preview unavailable.");
+        }
+      };
+    }
+
+    function renderCloudPreview(box, prev) {
+      box.innerHTML = `
+        <div class="coord-disclosure" data-consent-id="${escapeHtml(prev.consent_id)}">
+          <p><strong>Provider / Model:</strong> <code>${escapeHtml(prev.provider)}</code> / <code>${escapeHtml(prev.model_id)}</code></p>
+          <p><strong>Max Direct Charge:</strong> <code>${fmtUsd(prev.quoted_max_microusd)}</code> (<code>${escapeHtml(prev.price_version)}</code> · cap ${prev.max_output_tokens} out tokens)</p>
+          <p><strong>One-Use Expiry (15 min):</strong> <code>${escapeHtml(prev.expires_at)}</code> · SHA-256: <code>${escapeHtml(prev.payload_sha256.slice(0, 16))}...</code></p>
+          <p class="muted">Approving dispatches this exact payload once; your session remains permanently <code>LOCAL_ONLY</code>.</p>
+          <pre id="cloudExactPayloadPre">${escapeHtml(prev.exact_payload_json)}</pre>
+          <div class="coord-controls">
+            <button class="primary" id="approveCloudConsentBtn" type="button">Approve Once &amp; Send</button>
+            <button class="danger" id="denyCloudConsentBtn" type="button">Decline (Zero Egress)</button>
+          </div>
+          <div id="cloudDecisionOutcome" style="margin-top:12px"></div>
+        </div>
+      `;
+
+      async function submitDecision(decision) {
+        if (cloudDecisionInFlight) return;
+        cloudDecisionInFlight = true;
+        const approveBtn = document.getElementById("approveCloudConsentBtn");
+        const denyBtn = document.getElementById("denyCloudConsentBtn");
+        if (approveBtn) approveBtn.disabled = true;
+        if (denyBtn) denyBtn.disabled = true;
+        const outEl = document.getElementById("cloudDecisionOutcome");
+        try {
+          const res = await api(`/api/cloud-consents/${encodeURIComponent(prev.consent_id)}/decide`, {
+            method: "POST",
+            body: JSON.stringify({
+              decision,
+              expected_payload_sha256: prev.payload_sha256,
+              expected_provider: prev.provider,
+              expected_model_id: prev.model_id,
+              expected_quoted_max_microusd: prev.quoted_max_microusd,
+            }),
+          });
+          activeCloudPreview = null;
+          if (res.dispatch_state === "UNKNOWN") {
+            outEl.innerHTML = `<div class="coord-error" role="alert"><strong>UNKNOWN delivery:</strong> ${escapeHtml(res.warning || "Request may have been delivered and billed; not retried automatically.")}</div>`;
+            announceAlert("Cloud dispatch outcome unknown.");
+          } else if (res.dispatch_state === "DENIED") {
+            outEl.innerHTML = `<p class="muted">Declined — zero outbound cloud requests sent.</p>`;
+            announcePolite("Cloud release declined.");
+          } else if (res.dispatch_state === "COMPLETED") {
+            const warnHtml = res.warning ? `<div class="coord-error" role="alert">${escapeHtml(res.warning)}</div>` : "";
+            outEl.innerHTML = `${warnHtml}<p><span class="pill local">COMPLETED</span> Settled: ${fmtUsd(res.settled_microusd)}</p><pre>${escapeHtml(res.response_summary || "")}</pre>`;
+            announcePolite("Approved one-use cloud dispatch completed.");
+          } else {
+            outEl.innerHTML = `<div class="coord-error" role="alert">${escapeHtml(res.dispatch_state)}: ${escapeHtml(res.warning || "")}</div>`;
+          }
+          await loadHealth();
+        } catch (err) {
+          outEl.innerHTML = `<div class="coord-error" role="alert">Blocked (zero egress): ${escapeHtml(err.message)}</div>`;
+          announceAlert("Cloud release blocked with zero egress.");
+        }
+      }
+
+      document.getElementById("approveCloudConsentBtn").onclick = () => submitDecision("APPROVE");
+      document.getElementById("denyCloudConsentBtn").onclick = () => submitDecision("DENY");
+    }
+
+    // Prevent stale preview dispatch on browser back/pageshow navigation (T10)
+    window.addEventListener("pageshow", (ev) => {
+      if (activeCloudPreview && (ev.persisted || Date.now() > Date.parse(activeCloudPreview.expires_at))) {
+        activeCloudPreview = null;
+        const box = document.getElementById("cloudPreviewContainer");
+        if (box) {
+          box.innerHTML = `<div class="coord-error" role="alert">Cloud preview expired; prepare a fresh preview before approving.</div>`;
+        }
+      }
+    });
+
+    document.getElementById("refreshProposalsBtn").onclick = () => loadCoordinatorProposals();
+
     async function bootstrapDashboard() {
       await loadHealth();
       try {
+        await loadCoordinatorSources();
+        await loadAvailabilitySettings();
+        await loadCoordinatorProposals();
         await loadSessions();
         await loadApprovals();
         const activeTab = document.querySelector("nav button.active")?.dataset.tab;

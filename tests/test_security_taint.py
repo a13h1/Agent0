@@ -142,3 +142,63 @@ async def test_audit_chain_detects_tampering(tmp_settings: Settings) -> None:
         assert await container.repo.verify_audit_chain() is False
     finally:
         await container.stop()
+
+
+async def test_one_use_cloud_consent_never_clears_or_weakens_local_only_taint(
+    tmp_settings: Settings,
+) -> None:
+    """T048: Explicit one-use consent dispatches once while session stays LOCAL_ONLY forever."""
+    local = FakeLocalProvider()
+    cloud = FakeCloudProvider()
+    container = AppContainer(settings=tmp_settings, local_provider=local, cloud_provider=cloud)
+    await container.start()
+    try:
+        assert container.cloud_gate is not None
+        session = await container.repo.create_session(
+            title="Monotonic Taint Test", taint_level=Sensitivity.LOCAL_ONLY
+        )
+        run = await container.repo.create_run(
+            session_id=session.id,
+            user_prompt="Ambiguous private meeting",
+            budget_microusd=50_000,
+            max_steps=5,
+            trigger="coordinator",
+        )
+
+        consent = await container.cloud_gate.prepare_cloud_consent(
+            session_id=session.id,
+            run_id=run.id,
+            proposal_id=None,
+            messages=[ChatMessage(role="user", content="Minimal sanitized scheduling excerpt")],
+            model_id="gemini-2.5-flash-lite",
+        )
+        decision_resp, model_resp = await container.cloud_gate.complete_with_consent(
+            consent_id=consent.id,
+            decision="APPROVE",
+            expected_payload_sha256=consent.payload_sha256,
+            expected_provider=consent.provider,
+            expected_model_id=consent.model_id,
+            expected_quoted_max_microusd=consent.quoted_max_microusd,
+        )
+        assert decision_resp.dispatch_state.value == "COMPLETED"
+        assert model_resp is not None
+        assert len(cloud.sent_bodies) == 1
+
+        # Monotonicity invariant: session taint MUST remain LOCAL_ONLY
+        after = await container.repo.get_session(session.id)
+        assert after.taint_level == Sensitivity.LOCAL_ONLY
+
+        # Ordinary CloudEgressGate path (used by HybridRouter) STILL blocks LOCAL_ONLY!
+        with pytest.raises(TaintViolationError):
+            await container.cloud_gate.complete_checked(
+                session_id=session.id,
+                run_id=run.id,
+                step_num=2,
+                model_id=tmp_settings.tier1_model,
+                messages=[ChatMessage(role="user", content="ordinary unconsented call")],
+                tools=[],
+            )
+        assert len(cloud.sent_bodies) == 1
+        assert await container.repo.verify_audit_chain() is True
+    finally:
+        await container.stop()

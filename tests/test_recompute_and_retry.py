@@ -1,0 +1,353 @@
+"""Tests for deterministic proposal rechecks, recomputation, and bounded work-item retries."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncGenerator
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+
+from agento.config import Settings
+from agento.coordinator.availability import default_unconfigured_availability_profile
+from agento.coordinator.cascade import LocalMeetingCascade
+from agento.coordinator.service import MAX_FETCH_ATTEMPTS, MeetingCoordinator
+from agento.coordinator.sync_worker import SyncWorker
+from agento.domain.errors import McpAuthError, McpBoundaryError, McpRateLimitError
+from agento.domain.models import (
+    ChatMessage,
+    CoordinationWorkItem,
+    CoordinatorSourceRecord,
+    MeetingProposalRecord,
+    ModelResponse,
+    ProposalStatus,
+    SourceKind,
+    SourceStatus,
+    WorkItemStatus,
+)
+from agento.mcp.client import McpClientManager, McpSourceClient
+from agento.policy.quarantine import QuarantineExtractor
+from agento.storage.db import Database
+from agento.storage.migrations import run_migrations
+from agento.storage.repository import Repository
+from tests.conftest import FakeClock
+
+
+class FakeModel:
+    """Answers extraction and slot-selection prompts, always picking the first open slot."""
+
+    provider_name = "fake_local"
+    is_local = True
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.before_select: Any = None
+
+    async def complete(
+        self, *, model_id: str, messages: list[ChatMessage], tools: list[dict[str, Any]]
+    ) -> ModelResponse:
+        assert tools == []
+        self.calls += 1
+        if "UNTRUSTED EMAIL" in messages[-1].content:
+            content: dict[str, Any] = {"intent_summary": "30 min chat", "duration_minutes": 30}
+        else:
+            if self.before_select is not None:
+                hook, self.before_select = self.before_select, None
+                await hook()
+            content = {"selected_slot_index": 0, "why_it_fits": "First open slot"}
+        return ModelResponse(
+            provider="local", model_id=model_id, is_local=True, content=json.dumps(content)
+        )
+
+
+class Harness:
+    """Coordinator, sync worker, and controllable in-process mail and calendar servers."""
+
+    def __init__(self, repo: Repository, clock: FakeClock) -> None:
+        self.repo = repo
+        self.clock = clock
+        self.model = FakeModel()
+        self.events: list[dict[str, Any]] = []
+        self.emails = [{"message_id": "m1", "version_etag": "1"}]
+        self.body_error: Exception | None = None
+        self.body_fetches = 0
+        settings = Settings()
+
+        async def factory(_: CoordinatorSourceRecord) -> McpSourceClient:
+            return cast(McpSourceClient, self)
+
+        self.coordinator = MeetingCoordinator(
+            settings=settings,
+            repo=repo,
+            quarantine=QuarantineExtractor(local_client=cast(Any, self.model), model_id="m"),
+            cascade=LocalMeetingCascade(
+                settings=settings, system2_provider=self.model, repo=repo
+            ),
+            client_factory=factory,
+            clock=clock.now,
+        )
+        self.worker = SyncWorker(
+            repo=repo, mcp_manager=McpClientManager(), client_factory=factory, clock=clock.now
+        )
+
+    async def call_tool_text(self, tool_name: str, arguments: dict[str, Any]) -> tuple[str, int]:
+        del arguments
+        payload: dict[str, Any]
+        if tool_name == "calendar_list_events":
+            payload = {"events": self.events}
+        elif tool_name == "email_list_messages":
+            payload = {"messages": self.emails}
+        else:
+            self.body_fetches += 1
+            if self.body_error is not None:
+                raise self.body_error
+            payload = {"body": "Can we meet for 30 minutes?"}
+        text = json.dumps(payload)
+        return text, len(text)
+
+    async def configure(self, **updates: Any) -> int:
+        profile = default_unconfigured_availability_profile(timezone="UTC")
+        _, checked = await self.repo.save_availability_profile(
+            profile.model_copy(update={"configured": True, **updates})
+        )
+        return checked
+
+    async def sync(self, source_id: str = "cal") -> None:
+        await self.worker.sync_source_and_wait(source_id)
+
+    async def process(self) -> None:
+        await self.coordinator.process_pending_work()
+
+    async def proposal(self) -> MeetingProposalRecord:
+        proposals = (await self.repo.list_proposals_with_freshness_recheck()).proposals
+        assert len(proposals) == 1
+        return proposals[0]
+
+    async def email_item(self) -> CoordinationWorkItem:
+        items = [i for i in await self.repo.list_work_items() if i.item_kind == "email"]
+        assert len(items) == 1
+        return items[0]
+
+    def busy(self, start: str, minutes: int = 30) -> dict[str, Any]:
+        begin = datetime.fromisoformat(start)
+        return {
+            "calendar_id": "primary",
+            "event_id": f"ev_{start}",
+            "start_utc": begin.isoformat(),
+            "end_utc": (begin + timedelta(minutes=minutes)).isoformat(),
+            "event_timezone": "UTC",
+            "busy_status": "busy",
+        }
+
+
+@pytest.fixture
+async def h(tmp_path: Path, fake_clock: FakeClock) -> AsyncGenerator[Harness, None]:
+    db = Database(tmp_path / "retry.db")
+    await db.connect(initialize_schema=False)
+    await run_migrations(db)
+    repo = Repository(db, clock=fake_clock.now)
+    for source_id, kind in (("cal", SourceKind.CALENDAR), ("mail", SourceKind.EMAIL)):
+        await repo.create_coordinator_source(
+            source_id=source_id,
+            kind=kind,
+            display_name=source_id,
+            publisher="Test",
+            server_version="1.0.0",
+            launch_command=["/bin/true"],
+            read_only_scopes=["readonly"],
+            readable_data_summary="Test",
+            token_storage_info="Keychain",
+            allowed_tools={"t": "h"},
+        )
+    yield Harness(repo, fake_clock)
+    await db.close()
+
+
+async def _ready_proposal(h: Harness) -> MeetingProposalRecord:
+    """The fake clock starts Tuesday 16:00 UTC, so the first open slot is 16:00-16:30."""
+    await h.configure()
+    await h.sync("cal")
+    await h.sync("mail")
+    await h.process()
+    h.clock.set(datetime.fromisoformat("2027-01-05T15:59:00+00:00"))
+    prop = await h.proposal()
+    assert prop.status == ProposalStatus.ACTIVE
+    assert prop.suggested_start_utc == "2027-01-05T16:00:00+00:00"
+    return prop
+
+
+async def test_unrelated_calendar_change_keeps_proposal_without_model_calls(h: Harness) -> None:
+    await _ready_proposal(h)
+    calls = h.model.calls
+    h.events = [h.busy("2027-01-12T10:00:00+00:00")]
+    await h.sync()
+    await h.process()
+    assert (await h.proposal()).status == ProposalStatus.ACTIVE
+    assert h.model.calls == calls
+
+
+async def test_conflicting_event_recomputes_same_proposal(h: Harness) -> None:
+    before = await _ready_proposal(h)
+    h.events = [h.busy("2027-01-05T16:00:00+00:00")]
+    await h.sync()
+    stale = await h.proposal()
+    assert (stale.status, stale.stale_reason) == (ProposalStatus.STALE, "calendar_changed")
+
+    await h.process()
+    after = await h.proposal()
+    assert after.status == ProposalStatus.ACTIVE
+    assert after.suggested_start_utc == "2027-01-05T16:30:00+00:00"
+    # Same proposal and run, and recomputing never extends retention
+    assert (after.id, after.run_id, after.expires_at) == (
+        before.id,
+        before.run_id,
+        before.expires_at,
+    )
+    assert h.body_fetches == 2
+
+
+async def test_rule_change_only_invalidates_slots_that_no_longer_fit(h: Harness) -> None:
+    await _ready_proposal(h)
+    h.clock.set(datetime.fromisoformat("2027-01-05T15:59:30+00:00"))
+    assert await h.configure(search_horizon_days=13) == 1
+    assert (await h.proposal()).status == ProposalStatus.ACTIVE
+
+    assert await h.configure(allowed_durations_minutes=[60], default_duration_minutes=60) == 1
+    stale = await h.proposal()
+    assert (stale.status, stale.stale_reason) == (ProposalStatus.STALE, "rules_updated")
+    await h.process()
+    assert (await h.proposal()).status == ProposalStatus.ACTIVE
+
+
+async def test_calendar_change_during_model_call_is_rechecked_at_commit(h: Harness) -> None:
+    async def conflict_arrives() -> None:
+        h.events = [h.busy("2027-01-05T16:00:00+00:00")]
+        await h.sync()
+
+    h.model.before_select = conflict_arrives
+    h.clock.set(datetime.fromisoformat("2027-01-05T15:59:00+00:00"))
+    await h.configure(
+        working_hours={
+            day: hours.model_copy(update={"start": "16:00"})
+            for day, hours in (await h.repo.get_availability_profile()).working_hours.items()
+        }
+    )
+    await h.sync("cal")
+    await h.sync("mail")
+    await h.process()
+    prop = await h.proposal()
+    assert prop.status == ProposalStatus.ACTIVE
+    assert prop.suggested_start_utc == "2027-01-05T16:30:00+00:00"
+
+
+async def test_blocked_proposal_recovers_once_calendar_is_synced(h: Harness) -> None:
+    await h.configure()
+    await h.sync("mail")
+    await h.process()
+    assert (await h.proposal()).status == ProposalStatus.INCOMPLETE
+    await h.sync("cal")
+    await h.process()
+    assert (await h.proposal()).status == ProposalStatus.ACTIVE
+
+
+async def test_no_open_slots_is_not_retried_on_unchanged_syncs(h: Harness) -> None:
+    h.events = [h.busy("2027-01-05T00:00:00+00:00", minutes=60 * 24 * 20)]
+    await h.configure()
+    await h.sync("cal")
+    await h.sync("mail")
+    await h.process()
+    assert (await h.proposal()).stale_reason == "no_available_slots"
+    calls = h.model.calls
+    for _ in range(3):
+        h.clock.advance(minutes=5)
+        await h.sync("cal")
+        await h.process()
+    assert h.model.calls == calls
+
+    h.events = []
+    await h.sync("cal")
+    await h.process()
+    assert (await h.proposal()).status == ProposalStatus.ACTIVE
+
+
+async def test_temporary_fetch_failure_retries_with_backoff_and_one_run(h: Harness) -> None:
+    await h.configure()
+    await h.sync("cal")
+    await h.sync("mail")
+    h.body_error = McpRateLimitError("slow down", retry_after_seconds=300)
+    await h.process()
+    await h.process()
+    assert h.body_fetches == 1
+    assert (await h.email_item()).status == WorkItemStatus.PENDING
+
+    h.body_error = None
+    h.clock.advance(seconds=299)
+    await h.process()
+    assert h.body_fetches == 1
+    h.clock.advance(seconds=1)
+    await h.process()
+    assert (await h.proposal()).status == ProposalStatus.ACTIVE
+    assert len(await h.repo.list_runs()) == 1
+
+
+async def test_exhausted_fetch_retries_surface_incomplete_proposal(h: Harness) -> None:
+    await h.configure()
+    await h.sync("mail")
+    h.body_error = McpBoundaryError("NOT_FOUND")
+    for _ in range(MAX_FETCH_ATTEMPTS + 3):
+        await h.process()
+        h.clock.advance(hours=1)
+    assert h.body_fetches == MAX_FETCH_ATTEMPTS
+    prop = await h.proposal()
+    assert prop.status == ProposalStatus.INCOMPLETE
+    assert prop.stale_reason == "email_fetch_failed:McpBoundaryError"
+
+
+async def test_auth_failure_during_fetch_holds_email_until_reconnect(h: Harness) -> None:
+    await h.configure()
+    await h.sync("cal")
+    await h.sync("mail")
+    h.body_error = McpAuthError("revoked")
+    await h.process()
+    source = await h.repo.get_coordinator_source("mail")
+    assert source is not None and source.status == SourceStatus.AUTH_ERROR
+    h.clock.advance(hours=5)
+    await h.process()
+    assert h.body_fetches == 1
+
+    h.body_error = None
+    await h.repo.update_coordinator_source_state("mail", status=SourceStatus.CONNECTING)
+    await h.sync("cal")
+    await h.process()
+    assert (await h.email_item()).status == WorkItemStatus.DONE
+
+
+async def test_unexpected_error_does_not_strand_item_or_block_queue(
+    h: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await h.configure()
+    await h.sync("cal")
+    h.emails.append({"message_id": "m2", "version_etag": "1"})
+    await h.sync("mail")
+    real = h.repo.append_audit_event
+
+    async def fail_for_m1(**kwargs: Any) -> Any:
+        if kwargs["payload"].get("item_id") == "m1":
+            raise RuntimeError("bug")
+        return await real(**kwargs)
+
+    monkeypatch.setattr(h.repo, "append_audit_event", fail_for_m1)
+    await h.process()
+    status = {i.item_id: i.status for i in await h.repo.list_work_items()}
+    assert status == {"m1": WorkItemStatus.PENDING, "m2": WorkItemStatus.DONE}
+
+    for _ in range(4):
+        h.clock.advance(hours=1)
+        await h.process()
+    items = {i.item_id: i for i in await h.repo.list_work_items()}
+    assert items["m1"].status == WorkItemStatus.INCOMPLETE
+    assert items["m1"].attempt_count == 3
+    assert items["m1"].transient_body is None
+    assert len(await h.repo.list_runs()) == 2

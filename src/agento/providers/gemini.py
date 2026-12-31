@@ -10,7 +10,11 @@ from urllib.parse import urlparse
 import httpx
 
 from agento.config import Settings
-from agento.domain.errors import ProviderError
+from agento.domain.errors import (
+    CloudQuoteUnavailableError,
+    ProviderError,
+    ProviderUncertainDeliveryError,
+)
 from agento.domain.models import ChatMessage, ModelResponse, TokenUsage, ToolCallRequest
 from agento.providers.base import calculate_cost_microusd
 
@@ -73,6 +77,7 @@ class GeminiProvider:
         model_id: str,
         messages: list[ChatMessage],
         tools: list[dict[str, Any]],
+        max_output_tokens: int | None = None,
     ) -> dict[str, Any]:
         del model_id  # model_id goes in the endpoint URL
         system_parts: list[dict[str, str]] = []
@@ -107,9 +112,16 @@ class GeminiProvider:
                     }
                 )
 
+        gen_cfg: dict[str, Any] = {"temperature": 0.1}
+        if max_output_tokens is not None:
+            if max_output_tokens <= 0:
+                raise CloudQuoteUnavailableError(
+                    "maxOutputTokens must be a positive integer to bound cloud response cost."
+                )
+            gen_cfg["maxOutputTokens"] = int(max_output_tokens)
         body: dict[str, Any] = {
             "contents": contents,
-            "generationConfig": {"temperature": 0.1},
+            "generationConfig": gen_cfg,
         }
         if system_parts:
             body["systemInstruction"] = {"parts": system_parts}
@@ -156,16 +168,28 @@ class GeminiProvider:
                 )
                 status_code = resp.status_code
                 resp.raise_for_status()
-                data = _as_dict(resp.json())
         except httpx.HTTPStatusError as exc:
             raise ProviderError(
                 f"Gemini HTTP {exc.response.status_code}: {exc.response.text[:400]}"
+            ) from exc
+        except (httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ReadError) as exc:
+            # Delivery and billing are uncertain after request may have left localhost (C5)
+            raise ProviderUncertainDeliveryError(
+                f"Gemini delivery uncertain after transport interruption: {exc}"
             ) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(f"Gemini request failed: {exc}") from exc
 
         latency_ms = int((time.monotonic() - started) * 1000)
-        parsed = self._parse_response(model_id=model_id, data=data, latency_ms=latency_ms)
+        # Gemini accepted the request (2xx), so an unusable body may still have been billed (C5)
+        try:
+            data = _as_dict(resp.json())
+            parsed = self._parse_response(model_id=model_id, data=data, latency_ms=latency_ms)
+        except (ProviderError, ValueError, TypeError) as exc:
+            raise ProviderUncertainDeliveryError(
+                f"Gemini accepted the request (HTTP {status_code}) but returned an unusable "
+                f"response; billing is uncertain: {type(exc).__name__}"
+            ) from exc
         return status_code, parsed
 
     async def complete(
@@ -184,7 +208,7 @@ class GeminiProvider:
     ) -> ModelResponse:
         candidates = _as_list(data.get("candidates"))
         if not candidates:
-            raise ProviderError(f"Gemini returned no candidates: {data}")
+            raise ProviderError("Gemini returned no candidates.")
 
         first = _as_dict(candidates[0])
         content_obj = _as_dict(first.get("content"))
