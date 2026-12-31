@@ -274,6 +274,8 @@ class McpDisclosurePreview(BaseModel):
     readable_data_summary: str
     token_storage_info: str
     allowed_tools: dict[str, str]
+    # Read-only tools to pin after acceptance, when their schemas are not known yet
+    tools_pinned_on_connect: list[str] = Field(default_factory=list)
     trust_boundary_notice: str
 
 

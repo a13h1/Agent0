@@ -22,6 +22,7 @@ from agento.domain.errors import (
     InvalidAvailabilityError,
     McpBoundaryError,
     RunNotFoundError,
+    SecretStoreError,
 )
 from agento.domain.models import (
     ApprovalRecord,
@@ -49,7 +50,7 @@ from agento.domain.models import (
     WeekdayKey,
 )
 from agento.domain.security import Sensitivity
-from agento.mcp.adapters import build_disclosure_preview, validate_pinned_launch_command
+from agento.mcp.adapters import build_disclosure_preview, select_required_tools
 from agento.mcp.client import inspect_stdio_server_tool_hashes
 
 STATIC_INDEX = Path(__file__).with_name("static") / "index.html"
@@ -98,7 +99,9 @@ class SourceDisclosureRequest(BaseModel):
 
 
 class ConnectSourceRequest(SourceDisclosureRequest):
-    source_id: str | None = Field(default=None, min_length=1, max_length=64)
+    source_id: str | None = Field(
+        default=None, min_length=1, max_length=64, pattern=r"^[A-Za-z0-9_-]+$"
+    )
     sync_mode: SyncMode = SyncMode.SNAPSHOT
     reconcile_interval_seconds: int = Field(default=300, ge=60, le=86_400)
     max_staleness_seconds: int = Field(default=900, ge=60, le=86_400)
@@ -378,18 +381,7 @@ def build_router() -> APIRouter:
     async def preview_source_disclosure(
         body: SourceDisclosureRequest,
     ) -> McpDisclosurePreview:
-        try:
-            validate_pinned_launch_command(body.launch_command, body.server_version)
-        except McpBoundaryError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        tools = dict(body.allowed_tools)
-        if body.inspect_live_tools and not tools:
-            try:
-                tools = await inspect_stdio_server_tool_hashes(
-                    launch_command=body.launch_command
-                )
-            except McpBoundaryError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        # Must never launch the server: the user has not accepted the disclosure yet
         try:
             return build_disclosure_preview(
                 kind=body.kind,
@@ -400,7 +392,8 @@ def build_router() -> APIRouter:
                 read_only_scopes=body.read_only_scopes,
                 readable_data_summary=body.readable_data_summary,
                 token_storage_info=body.token_storage_info,
-                allowed_tools=tools,
+                allowed_tools=body.allowed_tools,
+                pin_tools_on_connect=body.inspect_live_tools,
             )
         except McpBoundaryError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -429,20 +422,6 @@ def build_router() -> APIRouter:
                 )
 
         try:
-            validate_pinned_launch_command(body.launch_command, body.server_version)
-        except McpBoundaryError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        tools = dict(body.allowed_tools)
-        if body.inspect_live_tools and not tools:
-            try:
-                tools = await inspect_stdio_server_tool_hashes(
-                    launch_command=body.launch_command
-                )
-            except McpBoundaryError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        try:
             preview = build_disclosure_preview(
                 kind=body.kind,
                 display_name=body.display_name,
@@ -452,13 +431,28 @@ def build_router() -> APIRouter:
                 read_only_scopes=body.read_only_scopes,
                 readable_data_summary=body.readable_data_summary,
                 token_storage_info=body.token_storage_info,
-                allowed_tools=tools,
+                allowed_tools=body.allowed_tools,
+                pin_tools_on_connect=body.inspect_live_tools,
             )
         except McpBoundaryError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         # C2: Latch coordinator session LOCAL_ONLY prior to first MCP connection
         await container.latch_coordinator_taint()
+
+        # Disclosure accepted and validated: the server may now start so its tools can be pinned
+        tools = preview.allowed_tools
+        if not tools:
+            try:
+                live_tools = await inspect_stdio_server_tool_hashes(
+                    launch_command=preview.launch_command,
+                    extra_env=(
+                        {"MCP_SOURCE_SECRET": body.secret_token} if body.secret_token else None
+                    ),
+                )
+                tools = select_required_tools(preview.kind, live_tools)
+            except McpBoundaryError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         rec = await container.repo.create_coordinator_source(
             source_id=body.source_id,
@@ -470,7 +464,7 @@ def build_router() -> APIRouter:
             read_only_scopes=preview.read_only_scopes,
             readable_data_summary=preview.readable_data_summary,
             token_storage_info=preview.token_storage_info,
-            allowed_tools=preview.allowed_tools,
+            allowed_tools=tools,
             sync_mode=body.sync_mode,
             reconcile_interval_seconds=body.reconcile_interval_seconds,
             max_staleness_seconds=body.max_staleness_seconds,
@@ -478,7 +472,11 @@ def build_router() -> APIRouter:
             max_snapshot_bytes=body.max_snapshot_bytes,
         )
         if body.secret_token:
-            await container.secret_store.set_secret("agento.mcp", rec.id, body.secret_token)
+            try:
+                await container.secret_store.set_secret("agento.mcp", rec.id, body.secret_token)
+            except SecretStoreError as exc:
+                await container.repo.delete_coordinator_source(rec.id)
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         connected = await container.run_initial_source_connect(rec.id)
         return container.repo.source_to_view(connected)
@@ -504,7 +502,10 @@ def build_router() -> APIRouter:
 
         await container.mcp_manager.close_source(source_id)
         if body.secret_token:
-            await container.secret_store.set_secret("agento.mcp", source_id, body.secret_token)
+            try:
+                await container.secret_store.set_secret("agento.mcp", source_id, body.secret_token)
+            except SecretStoreError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         await container.repo.update_coordinator_source_state(
             source_id,

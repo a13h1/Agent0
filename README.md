@@ -58,7 +58,7 @@ On startup, AgentO acquires an exclusive data-directory lock (`~/.agento/agento.
 - **Cause**: A connected MCP server changed, added, or removed a tool schema (SHA-256 pin mismatch), or its credentials expired/revoked (`AUTH_ERROR`). AgentO stops calling that source immediately while unaffected sources keep running.
 - **Recovery**:
   1. Inspect the source card in **MCP Provider Setup** to confirm the publisher, pinned version, and error category.
-  2. Disconnect the source (`Disconnect` button or `DELETE /api/coordinator/sources/{source_id}`), refresh credentials in macOS Keychain if auth failed, and re-run **Preview Disclosure** to review and pin the updated read-only tool schema before reconnecting.
+  2. Disconnect the source (`Disconnect` button or `DELETE /api/coordinator/sources/{source_id}`), refresh credentials in macOS Keychain if auth failed, and re-run **Preview Disclosure** to review the disclosure, then accept it to start the server and pin the updated read-only tool schema before reconnecting.
 
 ### 2. Stale Sync or Stale Proposal (`STALE` / `BACKOFF`)
 - **Cause**: A calendar/email sync exceeded `max_staleness_seconds`, hit rate limits (`429`), experienced a transient failure, or calendar events / availability rules changed after a proposal was generated.

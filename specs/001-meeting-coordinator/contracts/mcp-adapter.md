@@ -12,14 +12,14 @@ Defines the strict security, lifecycle, schema-pinning, and data-normalization b
 2. **Taint Before First Call**: Before initiating any MCP read or tool call for a coordinator session, the runtime MUST durably latch the coordinator session to `Sensitivity.LOCAL_ONLY` in SQLite. If the latch write fails, abort immediately with zero MCP tool calls.
 3. **Local Stdio Only**: Only local stdio MCP subprocesses are supported in this release. Remote HTTP/SSE MCP endpoints are rejected.
 4. **Pinned Launch Manifest**: Each source stores an immutable launch argv array and exact pinned version (e.g., pinned package version or binary path). Floating invocations (e.g., `npx @pkg/latest` without exact version pin) are rejected during validation.
-5. **SEC1 Disclosure Boundary**: Before first connection, the user must confirm publisher/source, exact version, launch command, read-only scopes, readable data summary, and token storage location, with explicit notice that AgentO trusts the pinned local subprocess and does not enforce OS-level network egress controls on it.
+5. **SEC1 Disclosure Boundary**: Before first connection, the user must confirm publisher/source, exact version, launch command, read-only scopes, readable data summary, and token storage location, with explicit notice that AgentO trusts the pinned local subprocess and does not enforce OS-level network egress controls on it. Previewing the disclosure MUST NOT launch the server. When tool schemas are not supplied, the server is first started after acceptance and only the tools AgentO uses for that source kind are pinned; a server missing one is rejected as unsupported.
 
 ---
 
 ## 2. Subprocess & Session Lifecycle
 
 - One dedicated long-lived `asyncio.Task` per connected source owns both `stdio_client(...)` and `ClientSession(...)` entry and exit (preventing `anyio` cross-task cancel-scope failures).
-- Environment isolation: Pass only minimal required environment variables (`PATH`, explicit allowlisted server env vars, Keychain-loaded secret if managed by AgentO); do not blindly inherit unrelated secrets (e.g., `AGENTO_GEMINI_API_KEY`).
+- Environment isolation: Pass only minimal required environment variables (`PATH`, explicit allowlisted server env vars, Keychain-loaded secret if managed by AgentO; secrets are never passed as process arguments); do not blindly inherit unrelated secrets (e.g., `AGENTO_GEMINI_API_KEY`).
 - Timeouts:
   - Startup & handshake timeout (`mcp_startup_timeout_seconds`, default 15s).
   - Per-tool-call timeout (`mcp_call_timeout_seconds`, default 30s).

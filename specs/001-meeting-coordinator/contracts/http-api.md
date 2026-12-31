@@ -63,10 +63,10 @@ Lists configured read-only MCP sources with phase, freshness, read-only scopes, 
 - `id`, `kind`, `display_name`, `publisher`, `server_version`, `launch_command`, `read_only_scopes`, `readable_data_summary`, `token_storage_info`, `sync_mode`, `status`, `dirty`, `last_attempt_at`, `last_success_at`, `next_due_at`, `consecutive_failures`, `last_error_category`, `is_fresh`.
 
 ### `POST /api/coordinator/sources/preview-disclosure`
-Validates a candidate pinned local MCP server manifest and returns the exact SEC1 disclosure payload that MUST be shown to the user before connecting. Rejects floating/unpinned commands or missing read-only scope metadata (`422`).
+Validates a candidate pinned local MCP server manifest and returns the exact SEC1 disclosure payload that MUST be shown to the user before connecting. Rejects floating/unpinned commands or missing read-only scope metadata (`422`). Never launches the server: with `inspect_live_tools: true` and no `allowed_tools`, the response lists the tools that will be pinned after acceptance in `tools_pinned_on_connect`.
 
 ### `POST /api/coordinator/sources`
-Connects a verified local stdio MCP source after explicit user confirmation (`disclosure_accepted: true` required; `422` if false). Stores any AgentO-managed secret in macOS Keychain, persists pinned tool allowlist + schema SHA-256 hashes, latches coordinator session `LOCAL_ONLY`, and queues an initial sync. Idempotent on duplicate clicks (`409` if already connected with same ID).
+Connects a verified local stdio MCP source after explicit user confirmation (`disclosure_accepted: true` required; `422` if false). With `inspect_live_tools: true` the server is first started here, and a server missing a required tool is rejected (`422`). A secret that cannot be stored also returns `422` and leaves no source behind. Stores any AgentO-managed secret in macOS Keychain, persists pinned tool allowlist + schema SHA-256 hashes, latches coordinator session `LOCAL_ONLY`, and queues an initial sync. Idempotent on duplicate clicks (`409` if already connected with same ID).
 
 ### `POST /api/coordinator/sources/{source_id}/sync`
 Requests a manual sync hint for `source_id` through the single `SyncWorker` coalescing entry point (C1 / HINT1). Returns `202 Accepted` with current source status (`SYNCING` or `dirty: true`).

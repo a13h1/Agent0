@@ -24,6 +24,12 @@ SEC1_TRUST_BOUNDARY_NOTICE = (
     "egress restrictions on the subprocess itself."
 )
 
+# The only connector tools AgentO ever calls, per source kind
+REQUIRED_TOOLS: dict[SourceKind, tuple[str, ...]] = {
+    SourceKind.CALENDAR: ("calendar_list_events",),
+    SourceKind.EMAIL: ("email_list_messages", "email_get_message"),
+}
+
 _UNPINNED_VERSION_TOKENS = frozenset({"latest", "next", "canary", "main", "master", "head"})
 _FLOATING_NPX_PKG_RE = re.compile(r"^(@[^/\s]+/)?[^@\s]+(@(latest|next|canary))?$", re.IGNORECASE)
 
@@ -56,6 +62,16 @@ def validate_pinned_launch_command(launch_command: list[str], server_version: st
             )
 
 
+def select_required_tools(kind: SourceKind, live_tools: dict[str, str]) -> dict[str, str]:
+    """Pin only the read-only tools AgentO uses, ignoring anything else the server offers."""
+    missing = [name for name in REQUIRED_TOOLS[kind] if name not in live_tools]
+    if missing:
+        raise McpBoundaryError(
+            f"Unsupported {kind.value} MCP server: missing required tools {missing}."
+        )
+    return {name: live_tools[name] for name in REQUIRED_TOOLS[kind]}
+
+
 def build_disclosure_preview(
     *,
     kind: SourceKind,
@@ -67,8 +83,13 @@ def build_disclosure_preview(
     readable_data_summary: str,
     token_storage_info: str,
     allowed_tools: dict[str, str],
+    pin_tools_on_connect: bool = False,
 ) -> McpDisclosurePreview:
-    """Validate SEC1 metadata and build the mandatory pre-connect user disclosure."""
+    """Validate SEC1 metadata and build the mandatory pre-connect user disclosure.
+
+    Never launches the server: with `pin_tools_on_connect`, the disclosure names the tools
+    whose schemas are pinned once the user has accepted and the server may start.
+    """
     validate_pinned_launch_command(launch_command, server_version)
     if not publisher.strip():
         raise McpBoundaryError("Publisher/source must be disclosed before connecting.")
@@ -78,7 +99,7 @@ def build_disclosure_preview(
         raise McpBoundaryError("Readable data scope summary must be disclosed.")
     if not token_storage_info.strip():
         raise McpBoundaryError("Token storage location must be disclosed.")
-    if not allowed_tools:
+    if not allowed_tools and not pin_tools_on_connect:
         raise McpBoundaryError("At least one pinned allowlisted read-only tool is required.")
 
     return McpDisclosurePreview(
@@ -91,6 +112,7 @@ def build_disclosure_preview(
         readable_data_summary=readable_data_summary.strip(),
         token_storage_info=token_storage_info.strip(),
         allowed_tools=dict(allowed_tools),
+        tools_pinned_on_connect=[] if allowed_tools else list(REQUIRED_TOOLS[kind]),
         trust_boundary_notice=SEC1_TRUST_BOUNDARY_NOTICE,
     )
 

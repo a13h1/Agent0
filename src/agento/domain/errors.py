@@ -35,6 +35,10 @@ class ProviderUncertainDeliveryError(ProviderError):
     """Raised when a network timeout or disconnect leaves cloud delivery/billing uncertain."""
 
 
+class SecretStoreError(AgentOError):
+    """Raised when a connector secret cannot be stored safely; never contains the secret."""
+
+
 class RunNotFoundError(AgentOError):
     """Raised when a requested session or run does not exist."""
 

@@ -966,6 +966,7 @@
           <p><strong>Read-Only Scopes:</strong> <code>${escapeHtml(preview.read_only_scopes.join(", "))}</code></p>
           <p><strong>Readable Data:</strong> ${escapeHtml(preview.readable_data_summary)}</p>
           <p><strong>Token Storage:</strong> ${escapeHtml(preview.token_storage_info)}</p>
+          ${preview.tools_pinned_on_connect.length ? `<p><strong>Tools:</strong> The server has not been started. After you accept, AgentO starts it and pins only <code>${escapeHtml(preview.tools_pinned_on_connect.join(", "))}</code>.</p>` : ""}
           <p>${escapeHtml(preview.trust_boundary_notice)}</p>
           <div class="coord-controls">
             <button class="primary" id="confirmConnectSourceBtn" type="button">Accept Disclosure &amp; Connect</button>
